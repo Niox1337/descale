@@ -155,6 +155,12 @@ fn orphan_list(out: &mut String, report: &Report<'_>, styles: &Styles) {
         .collect();
     let _ = writeln!(out, "\n{}", styles.paint(styles.section, "Build directories without sources"));
     table(out, &["SIZE", "BUILD DIR", "BUILT FROM", "STATE"], &rows, &[true, false, false, false], styles);
+    if report.orphans.iter().any(|orphan| orphan.certainty == Certainty::SourcesGone) {
+        let _ = writeln!(
+            out,
+            "  Directories marked \"sources deleted\" may belong to other projects that share the location."
+        );
+    }
 }
 
 /// Writes a table whose columns are each preceded by two spaces.
@@ -195,6 +201,9 @@ fn table<const N: usize>(
 }
 
 fn display_path(path: &Path, home: Option<&Path>) -> String {
+    let text = path.display().to_string();
+    let verbatim = text.strip_prefix(r"\\?\");
+    let path = verbatim.map_or(path, |plain| Path::new(plain));
     if let Some(home) = home {
         if let Ok(rest) = path.strip_prefix(home) {
             return if rest.as_os_str().is_empty() {

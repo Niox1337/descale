@@ -76,8 +76,14 @@ pub fn run(dir: &Path) -> Result<(), Error> {
 
     let orphans = orphans::find(&worktrees, &configured, &mut walker);
     let analysis = analysis::analyze(&measured);
-    let home = env::var_os("HOME")
-        .or_else(|| env::var_os("USERPROFILE"))
+    let home_variables = if cfg!(windows) {
+        ["USERPROFILE", "HOME"]
+    } else {
+        ["HOME", "USERPROFILE"]
+    };
+    let home = home_variables
+        .into_iter()
+        .find_map(env::var_os)
         .map(PathBuf::from);
     let report = Report {
         measured: &measured,
