@@ -53,17 +53,18 @@ descale takes a different route. Every worktree keeps its own private build dire
 - Read-only and zero configuration. It finds every worktree of the repository, asks Cargo where each one builds, and inspects all build directories in one pass.
 - Leads with one line, for example `38.2 GB in 4 worktrees, 24.1 GB duplicated`.
 - Shows the disk usage of each worktree, how much of it is incremental cache, and how much of it is dependency builds that another worktree already holds.
-- Lists the crates that are compiled most often, and build directories that belong to worktrees that no longer exist.
+- Ranks the crates whose copies waste the most space.
+- Lists build directories whose sources have been deleted, such as the leftovers of a removed worktree that built into an external `target-dir`.
 - Understands both the legacy build directory layout (`deps/`, `.fingerprint/`) and the layout of Cargo 1.100 and newer (`build/<package>/<hash>/`), and honors `target-dir`, `build-dir` and the matching environment variables.
 
 ```text
-322.5 MB in 3 worktrees, 157.9 MB duplicated
+378.1 MB in 3 worktrees, 153.0 MB duplicated
 
 Worktrees
-  WORKTREE            BRANCH  BUILD DIR  INCREMENTAL  DUPLICATED
-  ~/code/descale      main     145.7 MB      29.0 MB     10.3 MB
-  ~/code/descale-a    tmp-a     88.4 MB       3.3 MB     66.2 MB
-  ~/code/descale-b    tmp-b     88.4 MB       3.3 MB     81.4 MB
+  WORKTREE          BRANCH  BUILD DIR  INCREMENTAL  DUPLICATED
+  ~/code/descale    main     158.7 MB      32.2 MB     10.3 MB
+  ~/code/descale-a  tmp-a    109.7 MB      11.3 MB     66.2 MB
+  ~/code/descale-b  tmp-b    109.7 MB      11.3 MB     76.5 MB
 
 Most duplicated dependencies
   CRATE         WORKTREES  DUPLICATED
@@ -72,13 +73,15 @@ Most duplicated dependencies
   syn                   3     20.5 MB
 ```
 
-A dependency build counts as duplicated when the same crate, with the same hash and profile, exists in more than one worktree. The largest copy is kept and every other copy counts as duplicated, so the number is what sharing could save at most. Cargo computes the hash from the crate version, features, profile, compiler and target, not from the worktree path, which is why copies in different worktrees can be recognized.
+A dependency build counts as duplicated when the same crate, with the same hash and profile, exists in more than one worktree. The largest copy is kept and every other copy counts as duplicated, so the number is what sharing could save at most. Cargo derives the hash of a registry crate from its version, features, profile, compiler and target, not from the worktree path, which is why copies in different worktrees can be recognized. The packages of the workspace itself are left out because Cargo rebuilds them in every worktree.
 
 Known limits of this version:
 
 - Blocks shared through copy-on-write are not detected, so a cloned build directory still counts as duplicated.
-- The Cargo workspace must be at the root of the worktree.
-- Sizes are allocated bytes in decimal units. Hard linked files are counted once.
+- The Cargo workspace must be at the root of the worktree. A worktree without `Cargo.toml` in its root is listed as skipped.
+- Path dependencies outside the workspace are counted like registry crates even though Cargo may rebuild them.
+- Stale build directories are recognized from the dep-info files next to the final artifacts, and only among the direct siblings of the configured directories. Build directories that hold only intermediate artifacts, for example from a `{workspace-path-hash}` template, are not reported.
+- Sizes are allocated bytes in decimal units. Hard linked files are counted once on Unix. On Windows every link counts.
 
 ### Clean `target/` without `cargo clean`: `descale cache sweep`
 
