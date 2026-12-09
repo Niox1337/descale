@@ -410,3 +410,41 @@ fn keeps_everything_of_a_worktree_that_was_moved_with_mv() {
         .count();
     assert_eq!(builds, 2, "both builds of dep must stay");
 }
+
+#[test]
+fn strict_fails_only_for_what_a_sweep_would_remove() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let repo = sample_repo(root);
+    target_dir(&repo, "main");
+    let gone = root.join("repo-gone");
+    git(
+        &repo,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            gone.to_str().unwrap(),
+            "-b",
+            "gone",
+        ],
+    );
+    target_dir(&gone, "gone");
+    run("cargo", &repo, &["build", "-q", "--offline"]);
+    run("cargo", &gone, &["build", "-q", "--offline"]);
+    fs::remove_dir_all(&gone).unwrap();
+    let status = |args: &[&str]| {
+        let mut full = vec!["cache", "sweep", "--dry-run", "--strict"];
+        full.extend_from_slice(args);
+        command(env!("CARGO_BIN_EXE_descale"), &repo)
+            .args(full)
+            .output()
+            .unwrap()
+            .status
+            .code()
+    };
+
+    // The leftover was used a moment ago, so it is kept and no finding.
+    assert_eq!(status(&["--max-age", "1"]), Some(0));
+    assert_eq!(status(&["--max-age", "0"]), Some(2));
+}

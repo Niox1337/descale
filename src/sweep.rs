@@ -163,12 +163,14 @@ impl Sweep {
         self.items.iter().filter(|item| item.removed)
     }
 
-    /// The outcome for `--strict`: findings remain while something stale is still on disk.
+    /// The outcome for `--strict`: findings remain while something the sweep would remove is
+    /// still on disk. Items it keeps on purpose, such as recently used build directories, are
+    /// not findings.
     fn outcome(&self) -> Outcome {
         let remaining = if self.dry_run {
-            !self.items.is_empty()
+            self.selected().next().is_some()
         } else {
-            self.items.iter().any(|item| !item.removed)
+            self.selected().any(|item| !item.removed)
         };
         if remaining {
             Outcome::Findings

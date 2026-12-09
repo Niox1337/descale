@@ -557,6 +557,14 @@ fn strict_reports_findings_while_found_items_remain() {
     sweep.items[0].removed = false;
     assert_eq!(sweep.outcome(), Outcome::Findings);
     assert_eq!(Sweep::default().outcome(), Outcome::Clean);
+    // Items kept on purpose are no finding, in a dry run and after a real one.
+    for item in &mut sweep.items {
+        item.selected = false;
+        item.removed = false;
+    }
+    assert_eq!(sweep.outcome(), Outcome::Clean);
+    sweep.dry_run = true;
+    assert_eq!(sweep.outcome(), Outcome::Clean);
 }
 
 #[test]
