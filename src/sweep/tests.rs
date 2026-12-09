@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 use std::fs::{self, File};
-use std::path::{Path, PathBuf};
+use std::path::{MAIN_SEPARATOR, Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use super::{Category, Detail, Graph, Scanned, Sweep, execute, measure, plan_directory};
@@ -348,7 +348,9 @@ fn a_build_directory_shared_with_a_nested_workspace_keeps_its_dependencies() {
 
     assert!(first_paths(&sweep, Category::Obsolete).is_empty());
     assert!(
-        sweep.obsolete_skipped[0].1.contains("tools/gen"),
+        sweep.obsolete_skipped[0]
+            .1
+            .contains(&format!("tools{MAIN_SEPARATOR}gen")),
         "{:?}",
         sweep.obsolete_skipped
     );
