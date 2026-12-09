@@ -16,15 +16,16 @@ descale is a Cargo companion CLI that seeds new worktrees from existing builds w
 
 ## What it does for you
 
-Measured with `descale worktree seed` on [starship](https://github.com/starship/starship) (debug build, 254 crates, one extra worktree made from the same commit):
+Debug builds of one extra worktree made from the same commit, measured on an otherwise idle machine (M-series Mac, 10 cores, and an aarch64 Linux VM on the same Mac). Times are for the worktree's first `cargo build`, disk is what the new worktree added.
 
-| | New worktree, plain `cargo build` | New worktree, seeded |
-|---|---|---|
-| macOS (APFS), time to a working build | 28 s | 0.3 s to seed, then 12 to 14 s (only `starship` itself compiles) |
-| macOS (APFS), disk used by the new worktree | 1.96 GB | 0.76 GB, of which 0.19 GB is incremental cache and the rest is the crate's own build |
-| Linux (XFS or btrfs), disk used by the new worktree | 2.37 GB | 1.14 GB (seeding itself added 0 to 2 MB) |
+| Project | Where | Plain `cargo build` | After `descale worktree seed` |
+|---|---|---|---|
+| [starship](https://github.com/starship/starship), 254 crates | macOS, APFS | 32 to 34 s, 1.96 GB | seed 0.6 to 0.7 s, then 11.1 to 11.6 s (only `starship` compiles), 0.76 to 0.82 GB |
+| [nushell](https://github.com/nushell/nushell), 582 crates | macOS, APFS | 73 to 93 s, 6.0 GB | seed 1.5 to 2.4 s, then 34 to 37 s (the 34 crates that live in the workspace), 3.5 GB |
+| starship, 264 crates | Linux, btrfs (reflinks) | 26 s, 2.36 GB | seed 0.4 to 0.6 s, then 10.3 to 10.9 s, 1.14 GB |
+| starship, 264 crates | Linux, no reflinks (copy fallback) | 28 to 29 s, 2.40 GB | seed 3.4 to 5.0 s copying 1.25 GB, then 12.6 s, 2.41 to 2.46 GB |
 
-The second worktree no longer pays for the 322 dependency builds, in time or in disk. With N agent worktrees the saving repeats N times. Numbers depend on your machine and project, `descale report` shows your own. The Linux timings are not listed because the benchmark machine was busy with other work.
+Seeding saves the dependency builds, in time and, where the file system can clone, in disk. What is left is the workspace's own crates, which Cargo has to compile in every worktree, and their incremental caches. Without cloning (the last row) it still saves compile time but not disk. An earlier run on XFS showed the same disk numbers as btrfs. Numbers depend on your machine and project, `descale report` shows your own.
 
 ## The problem: one repository, many `target/` directories
 
