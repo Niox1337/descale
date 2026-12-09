@@ -89,7 +89,7 @@ pub fn scan(root: &Path, walker: &mut Walker) -> DirUsage {
         usage.total += walker.own(dir);
     }
     for (key, paths) in classification.units {
-        let bytes: u64 = paths.iter().map(|path| walker.size(path)).sum();
+        let bytes = walker.size_unit(&paths);
         usage.total += bytes;
         usage.units.insert(key, bytes);
     }

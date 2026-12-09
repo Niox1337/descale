@@ -26,6 +26,9 @@ pub struct Walker {
     linked: HashSet<(u64, u64)>,
     #[cfg_attr(not(unix), allow(dead_code))]
     shared: HashSet<(u64, u64)>,
+    /// Check every file that allocates a block for shared data, not only large ones.
+    #[cfg_attr(not(unix), allow(dead_code))]
+    thorough: bool,
     unreadable: u64,
 }
 
@@ -72,6 +75,55 @@ impl Walker {
                 0
             }
         }
+    }
+
+    /// Bytes allocated by the paths of one compiled unit.
+    ///
+    /// When the largest file of the unit shares its data blocks with a file measured earlier,
+    /// the whole unit is a clone and its small files are checked for sharing too.
+    pub fn size_unit(&mut self, paths: &[PathBuf]) -> u64 {
+        self.thorough = self.largest_file_is_shared(paths);
+        let total = paths.iter().map(|path| self.size(path)).sum();
+        self.thorough = false;
+        total
+    }
+
+    #[cfg(unix)]
+    fn largest_file_is_shared(&self, paths: &[PathBuf]) -> bool {
+        use std::os::unix::fs::MetadataExt;
+
+        fn largest(path: &Path, best: &mut Option<(u64, u64, PathBuf)>) {
+            let Ok(meta) = fs::symlink_metadata(path) else {
+                return;
+            };
+            if meta.is_file() {
+                let allocated = meta.blocks() * 512;
+                if best.as_ref().is_none_or(|(size, _, _)| allocated > *size) {
+                    *best = Some((allocated, meta.dev(), path.to_path_buf()));
+                }
+            } else if meta.is_dir() {
+                if let Ok(entries) = fs::read_dir(path) {
+                    for entry in entries.filter_map(Result::ok) {
+                        largest(&entry.path(), best);
+                    }
+                }
+            }
+        }
+
+        let mut best = None;
+        for path in paths {
+            largest(path, &mut best);
+        }
+        let Some((allocated, dev, path)) = best else {
+            return false;
+        };
+        allocated >= SHARED_BLOCKS_MIN_BYTES
+            && physical::first_shared_block(&path).is_some_and(|block| self.shared.contains(&(dev, block)))
+    }
+
+    #[cfg(not(unix))]
+    fn largest_file_is_shared(&self, _paths: &[PathBuf]) -> bool {
+        false
     }
 
     /// Bytes allocated by `path` and everything below it, without following symlinks.
@@ -128,7 +180,8 @@ impl Walker {
         if meta.nlink() > 1 && !self.linked.insert((meta.dev(), meta.ino())) {
             return 0;
         }
-        if meta.is_file() && allocated >= SHARED_BLOCKS_MIN_BYTES {
+        let minimum = if self.thorough { 1 } else { SHARED_BLOCKS_MIN_BYTES };
+        if meta.is_file() && allocated >= minimum {
             if let Some(block) = physical::first_shared_block(path) {
                 if !self.shared.insert((meta.dev(), block)) {
                     return 0;
