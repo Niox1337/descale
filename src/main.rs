@@ -108,7 +108,12 @@ fn run(cli: Cli) -> Result<Outcome, Error> {
             ),
         },
         Command::Worktree {
-            command: WorktreeCommand::Seed { source, dry_run },
-        } => seed::run(&ctx, &source, dry_run),
+            command:
+                WorktreeCommand::Seed {
+                    source,
+                    dry_run,
+                    no_workspace,
+                },
+        } => seed::run(&ctx, &source, dry_run, !no_workspace),
     }
 }

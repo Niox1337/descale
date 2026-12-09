@@ -4,8 +4,9 @@
 //! first build of the new worktree only compiles the packages of the workspace itself.
 
 use std::collections::BTreeSet;
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use crate::cargo_dirs::{self, BuildDirs};
 use crate::clone::{self, Stats};
@@ -35,6 +36,15 @@ pub struct Summary {
     pub planned_bytes: u64,
     /// Units that the destination already had.
     pub present: usize,
+    /// Cloned units that belong to packages of the worktree.
+    pub local_units: usize,
+    /// Source files of the destination that are identical to the source worktree and were
+    /// given its modification time.
+    pub dated_files: usize,
+    /// Source files of the destination that differ from the source worktree and were touched.
+    pub touched_files: usize,
+    /// Whether the units of the worktree's own packages were reused.
+    pub workspace: bool,
     /// Units that could not be cloned, with the reason.
     pub failed: Vec<(String, String)>,
     pub stats: Stats,
@@ -52,7 +62,7 @@ struct Action {
 }
 
 /// Seeds the worktree that contains `dir` from the worktree at `source`.
-pub fn run(ctx: &Context, source: &Path, dry_run: bool) -> Result<Outcome, Error> {
+pub fn run(ctx: &Context, source: &Path, dry_run: bool, workspace: bool) -> Result<Outcome, Error> {
     let dir = ctx.dir.as_path();
     let worktrees: Vec<Worktree> = worktree::list(dir)?
         .into_iter()
@@ -68,10 +78,12 @@ pub fn run(ctx: &Context, source: &Path, dry_run: bool) -> Result<Outcome, Error
         cargo_dirs::resolve(&source.path).map_err(|err| context(&source.path, err))?;
     let mut destination_dirs =
         cargo_dirs::resolve(&destination.path).map_err(|err| context(&destination.path, err))?;
-    source_dirs.packages =
+    let source_local =
         cargo_dirs::local_packages(&source.path).map_err(|err| context(&source.path, err))?;
-    destination_dirs.packages = cargo_dirs::local_packages(&destination.path)
+    let destination_local = cargo_dirs::local_packages(&destination.path)
         .map_err(|err| context(&destination.path, err))?;
+    source_dirs.packages = source_local.names;
+    destination_dirs.packages = destination_local.names;
     let mut summary = Summary {
         source: source.path.clone(),
         destination: destination.path.clone(),
@@ -84,7 +96,25 @@ pub fn run(ctx: &Context, source: &Path, dry_run: bool) -> Result<Outcome, Error
     } else {
         Some(lock_builds(&source_dirs, &destination_dirs)?)
     };
-    let actions = plan(&source_dirs, &destination_dirs, &mut summary)?;
+    let reuse_workspace = workspace
+        && (dry_run
+            || sync_times(
+                &source.path,
+                &destination.path,
+                &destination_local.dirs,
+                &[
+                    destination_dirs.build.clone(),
+                    destination_dirs.target.clone(),
+                ],
+                &mut summary,
+            ));
+    summary.workspace = reuse_workspace;
+    let actions = plan(
+        &source_dirs,
+        &destination_dirs,
+        reuse_workspace,
+        &mut summary,
+    )?;
     if !dry_run {
         execute(&actions, &destination_dirs.build, &mut summary);
     }
@@ -178,6 +208,7 @@ fn matching_worktree<'a>(worktrees: &'a [Worktree], path: &Path) -> Result<&'a W
 fn plan(
     source: &BuildDirs,
     destination: &BuildDirs,
+    reuse_workspace: bool,
     summary: &mut Summary,
 ) -> Result<Vec<Action>, Error> {
     if canonical(&source.build) == canonical(&destination.build) {
@@ -202,7 +233,8 @@ fn plan(
     for (key, paths) in classification.units {
         summary.source_units += 1;
         let name = key.name.replace('-', "_");
-        if packages.contains(&name) || has_local_source(&paths, &needles) {
+        let local = packages.contains(&name) || has_local_source(&paths, &needles);
+        if local && !reuse_workspace {
             summary.local_packages.insert(key.name);
             continue;
         }
@@ -221,6 +253,7 @@ fn plan(
         }
         let unit = summary.units;
         summary.units += 1;
+        summary.local_units += usize::from(local);
         summary.planned_bytes += paths.iter().map(|path| clone::tree_len(path)).sum::<u64>();
         actions.extend(
             paths
@@ -242,6 +275,211 @@ fn plan(
             .any(|part| part.as_os_str() == ".fingerprint")
     });
     Ok(actions)
+}
+
+/// Prepares the modification times in the destination so that Cargo's own check finds the
+/// cloned units of the worktree's packages up to date exactly when their sources are.
+///
+/// Cargo decides whether a path package is fresh by comparing the modification times of its
+/// source files with its build outputs. A file that is byte for byte identical to the same
+/// file of the source worktree gets the source's modification time, so it is older than the
+/// cloned outputs. Every other file, changed or new, is touched, so it is newer than the cloned
+/// outputs and Cargo rebuilds what depends on it. Returns false when a changed file could not
+/// be touched, in which case the units of the worktree must not be cloned.
+fn sync_times(
+    source_root: &Path,
+    destination_root: &Path,
+    dirs: &[PathBuf],
+    skip: &[PathBuf],
+    summary: &mut Summary,
+) -> bool {
+    let mut sync = Sync {
+        source_root: canonical(source_root),
+        destination_root: canonical(destination_root),
+        skip: skip.iter().map(|path| canonical(path)).collect(),
+        seen: BTreeSet::new(),
+        now: SystemTime::now(),
+        dated: 0,
+        touched: 0,
+        failed: false,
+    };
+    for dir in dirs {
+        sync.directory(dir);
+    }
+    summary.dated_files += sync.dated;
+    summary.touched_files += sync.touched;
+    !sync.failed
+}
+
+struct Sync {
+    source_root: PathBuf,
+    destination_root: PathBuf,
+    skip: Vec<PathBuf>,
+    seen: BTreeSet<PathBuf>,
+    now: SystemTime,
+    dated: usize,
+    touched: usize,
+    failed: bool,
+}
+
+impl Sync {
+    /// Handles one directory of the destination and returns whether it holds exactly what the
+    /// same directory of the source worktree holds.
+    fn directory(&mut self, dir: &Path) -> bool {
+        let dir = canonical(dir);
+        if !self.seen.insert(dir.clone()) {
+            return false;
+        }
+        let Ok(relative) = dir.strip_prefix(&self.destination_root) else {
+            return false;
+        };
+        let source_dir = self.source_root.join(relative);
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            return false;
+        };
+        let mut identical = source_dir.is_dir();
+        let mut names = BTreeSet::new();
+        for entry in entries.filter_map(Result::ok) {
+            let name = entry.file_name();
+            let path = entry.path();
+            let Ok(kind) = entry.file_type() else {
+                identical = false;
+                continue;
+            };
+            if kind.is_dir() {
+                if self.is_skipped(&name, &path) {
+                    continue;
+                }
+                names.insert(name);
+                identical &= self.directory(&path);
+            } else if kind.is_file() {
+                let counterpart = source_dir.join(&name);
+                names.insert(name);
+                identical &= self.file(&path, &counterpart);
+            } else {
+                names.insert(name);
+                identical = false;
+            }
+        }
+        if identical {
+            let missing = std::fs::read_dir(&source_dir)
+                .into_iter()
+                .flat_map(|entries| entries.filter_map(Result::ok))
+                .any(|entry| {
+                    !names.contains(&entry.file_name())
+                        && !self.is_skipped(&entry.file_name(), &entry.path())
+                });
+            identical = !missing;
+        }
+        let time = match std::fs::metadata(&source_dir).and_then(|meta| meta.modified()) {
+            Ok(time) if identical => time,
+            _ => self.now,
+        };
+        let _ = set_mtime(&dir, time);
+        identical
+    }
+
+    fn file(&mut self, destination: &Path, source: &Path) -> bool {
+        let same = files_equal(destination, source);
+        let time = match std::fs::metadata(source).and_then(|meta| meta.modified()) {
+            Ok(time) if same => time,
+            _ => self.now,
+        };
+        if set_mtime(destination, time).is_err() {
+            // A changed file that keeps an old time would look built, an identical one only
+            // costs a rebuild.
+            self.failed |= !same;
+            return same;
+        }
+        if same {
+            self.dated += 1;
+        } else {
+            self.touched += 1;
+        }
+        same
+    }
+
+    /// Build output, repository data and other repositories nested in the worktree are left alone.
+    fn is_skipped(&self, name: &std::ffi::OsStr, path: &Path) -> bool {
+        name == ".git"
+            || name == "target"
+            || self.skip.iter().any(|skip| canonical(path) == *skip)
+            || (path.join(".git").exists() && canonical(path) != self.destination_root)
+    }
+}
+
+/// Whether both paths are regular files with the same content.
+fn files_equal(first: &Path, second: &Path) -> bool {
+    let (Ok(a), Ok(b)) = (std::fs::metadata(first), std::fs::metadata(second)) else {
+        return false;
+    };
+    if !a.is_file() || !b.is_file() || a.len() != b.len() {
+        return false;
+    }
+    let (Ok(mut a), Ok(mut b)) = (std::fs::File::open(first), std::fs::File::open(second)) else {
+        return false;
+    };
+    let (mut left, mut right) = (vec![0u8; 64 * 1024], vec![0u8; 64 * 1024]);
+    loop {
+        let (Ok(read_left), Ok(read_right)) = (a.read(&mut left), b.read(&mut right)) else {
+            return false;
+        };
+        if read_left != read_right {
+            // A short read on one side only, compare what both can deliver by retrying whole.
+            return files_equal_slow(first, second);
+        }
+        if read_left == 0 {
+            return true;
+        }
+        if left[..read_left] != right[..read_right] {
+            return false;
+        }
+    }
+}
+
+fn files_equal_slow(first: &Path, second: &Path) -> bool {
+    matches!((std::fs::read(first), std::fs::read(second)), (Ok(a), Ok(b)) if a == b)
+}
+
+/// Sets the modification time of a file or directory without following symlinks.
+#[cfg(unix)]
+fn set_mtime(path: &Path, time: SystemTime) -> std::io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+
+    let since_epoch = time
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_err(std::io::Error::other)?;
+    let modified = libc::timespec {
+        tv_sec: since_epoch.as_secs() as libc::time_t,
+        tv_nsec: since_epoch.subsec_nanos() as _,
+    };
+    let keep = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: libc::UTIME_OMIT as _,
+    };
+    let times = [keep, modified];
+    let path =
+        std::ffi::CString::new(path.as_os_str().as_bytes()).map_err(std::io::Error::other)?;
+    // SAFETY: `path` is a NUL terminated string and `times` holds the two timespecs the call reads.
+    let status = unsafe {
+        libc::utimensat(
+            libc::AT_FDCWD,
+            path.as_ptr(),
+            times.as_ptr(),
+            libc::AT_SYMLINK_NOFOLLOW,
+        )
+    };
+    if status == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
+#[cfg(not(unix))]
+fn set_mtime(path: &Path, time: SystemTime) -> std::io::Result<()> {
+    let file = std::fs::OpenOptions::new().write(true).open(path)?;
+    file.set_modified(time)
 }
 
 /// Whether a unit is built from sources that may differ between worktrees. Cargo checks the
@@ -340,23 +578,33 @@ fn refers_to_source(paths: &[PathBuf], needles: &[Vec<u8>]) -> bool {
 
 /// Whether the recorded output of a build script sets an environment variable of the compiled
 /// crate to a value that contains the source path. Cargo rewrites link search paths when a
-/// build directory moves but keeps these values.
+/// build directory moves but keeps these values. A path to a generated Rust file is accepted,
+/// because the compiler reads such a file while compiling and the program never uses the path.
 fn bakes_path_into_build(unit: &Path, needles: &[Vec<u8>]) -> bool {
+    let mentions = |bytes: &[u8]| {
+        needles.iter().any(|needle| {
+            bytes
+                .windows(needle.len())
+                .any(|window| window == needle.as_slice())
+        })
+    };
     [unit.join("run").join("stdout"), unit.join("output")]
         .iter()
         .filter_map(|file| std::fs::read(file).ok())
         .any(|content| {
             content.split(|byte| *byte == b'\n').any(|line| {
-                let line = line
+                let rest = line
                     .strip_prefix(b"cargo:")
                     .map(|rest| rest.strip_prefix(b":").unwrap_or(rest));
-                line.is_some_and(|line| {
-                    line.starts_with(b"rustc-env=")
-                        && needles.iter().any(|needle| {
-                            line.windows(needle.len())
-                                .any(|window| window == needle.as_slice())
-                        })
-                })
+                let Some(assignment) = rest.and_then(|rest| rest.strip_prefix(b"rustc-env="))
+                else {
+                    return false;
+                };
+                let value = assignment
+                    .splitn(2, |byte| *byte == b'=')
+                    .nth(1)
+                    .unwrap_or(&[]);
+                mentions(value) && !value.ends_with(b".rs")
             })
         })
 }
@@ -511,7 +759,9 @@ mod tests {
     use std::fs;
     use std::path::Path;
 
-    use super::{Summary, execute, matching_worktree, plan};
+    use std::time::{Duration, SystemTime};
+
+    use super::{Summary, execute, matching_worktree, plan, set_mtime, sync_times};
     use crate::cargo_dirs::BuildDirs;
     use crate::worktree::Worktree;
 
@@ -573,6 +823,7 @@ mod tests {
         let actions = plan(
             &dirs(&source, &["my_app"]),
             &dirs(&destination, &[]),
+            false,
             &mut summary,
         )
         .unwrap();
@@ -635,7 +886,13 @@ mod tests {
         .unwrap();
 
         let mut summary = Summary::default();
-        let actions = plan(&dirs(&source, &[]), &dirs(&destination, &[]), &mut summary).unwrap();
+        let actions = plan(
+            &dirs(&source, &[]),
+            &dirs(&destination, &[]),
+            false,
+            &mut summary,
+        )
+        .unwrap();
         execute(&actions, &destination, &mut summary);
 
         assert_eq!(summary.units, 1);
@@ -667,7 +924,13 @@ mod tests {
         write(&source, &format!("debug/deps/syn-{HASH}.d"), 100);
 
         let mut summary = Summary::default();
-        let actions = plan(&dirs(&source, &[]), &dirs(&destination, &[]), &mut summary).unwrap();
+        let actions = plan(
+            &dirs(&source, &[]),
+            &dirs(&destination, &[]),
+            false,
+            &mut summary,
+        )
+        .unwrap();
 
         let last = actions.last().unwrap();
         assert!(last.destination.to_string_lossy().contains(".fingerprint"));
@@ -707,7 +970,13 @@ mod tests {
         );
 
         let mut summary = Summary::default();
-        let actions = plan(&dirs(&source, &[]), &dirs(&destination, &[]), &mut summary).unwrap();
+        let actions = plan(
+            &dirs(&source, &[]),
+            &dirs(&destination, &[]),
+            false,
+            &mut summary,
+        )
+        .unwrap();
         execute(&actions, &destination, &mut summary);
 
         assert_eq!(summary.units, 1);
@@ -737,6 +1006,7 @@ mod tests {
         let err = plan(
             &dirs(&shared, &[]),
             &dirs(&shared, &[]),
+            false,
             &mut Summary::default(),
         )
         .unwrap_err();
@@ -746,6 +1016,7 @@ mod tests {
         let err = plan(
             &dirs(&missing, &[]),
             &dirs(&shared, &[]),
+            false,
             &mut Summary::default(),
         )
         .unwrap_err();
@@ -813,7 +1084,13 @@ mod tests {
         .unwrap();
 
         let mut summary = Summary::default();
-        let actions = plan(&dirs(&source, &[]), &dirs(&destination, &[]), &mut summary).unwrap();
+        let actions = plan(
+            &dirs(&source, &[]),
+            &dirs(&destination, &[]),
+            false,
+            &mut summary,
+        )
+        .unwrap();
         execute(&actions, &destination, &mut summary);
 
         assert_eq!(summary.units, 1);
@@ -859,7 +1136,13 @@ mod tests {
         .unwrap();
 
         let mut summary = Summary::default();
-        let actions = plan(&dirs(&source, &[]), &dirs(&destination, &[]), &mut summary).unwrap();
+        let actions = plan(
+            &dirs(&source, &[]),
+            &dirs(&destination, &[]),
+            false,
+            &mut summary,
+        )
+        .unwrap();
 
         assert_eq!(summary.units, 1, "{:?}", summary.local_packages);
         assert!(summary.local_packages.is_empty());
@@ -900,7 +1183,13 @@ mod tests {
         .unwrap();
 
         let mut summary = Summary::default();
-        plan(&dirs(&source, &[]), &dirs(&destination, &[]), &mut summary).unwrap();
+        plan(
+            &dirs(&source, &[]),
+            &dirs(&destination, &[]),
+            false,
+            &mut summary,
+        )
+        .unwrap();
 
         assert_eq!(summary.units, 1, "{:?}", summary.local_packages);
         assert!(summary.local_packages.is_empty());
@@ -933,11 +1222,53 @@ mod tests {
         .unwrap();
 
         let mut summary = Summary::default();
-        let actions = plan(&dirs(&source, &[]), &dirs(&destination, &[]), &mut summary).unwrap();
+        let actions = plan(
+            &dirs(&source, &[]),
+            &dirs(&destination, &[]),
+            false,
+            &mut summary,
+        )
+        .unwrap();
 
         assert_eq!(summary.path_dependent, 1);
         assert_eq!(summary.units, 1);
         assert!(actions.iter().all(|action| action.name == "linked"));
+    }
+
+    #[test]
+    fn accepts_a_generated_rust_file_in_a_baked_path() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("source");
+        let destination = temp.path().join("destination");
+        let generated = source.join(format!("debug/build/gen/{HASH}"));
+        fs::create_dir_all(generated.join("run")).unwrap();
+        fs::write(
+            generated.join("run/stdout"),
+            format!(
+                "cargo:rustc-env=GEN_PATH={}/out/table.rs\n",
+                source.display()
+            ),
+        )
+        .unwrap();
+        let directory = source.join(format!("debug/build/dir/{OTHER_HASH}"));
+        fs::create_dir_all(directory.join("run")).unwrap();
+        fs::write(
+            directory.join("run/stdout"),
+            format!("cargo:rustc-env=GEN_DIR={}/out\n", source.display()),
+        )
+        .unwrap();
+
+        let mut summary = Summary::default();
+        let actions = plan(
+            &dirs(&source, &[]),
+            &dirs(&destination, &[]),
+            false,
+            &mut summary,
+        )
+        .unwrap();
+
+        assert_eq!(summary.path_dependent, 1);
+        assert!(actions.iter().all(|action| action.name == "gen"));
     }
 
     #[test]
@@ -977,5 +1308,81 @@ mod tests {
                 .join(format!("debug/build/clap/{OTHER_HASH}/out/keep"))
                 .is_file()
         );
+    }
+
+    #[test]
+    fn clones_units_of_the_worktree_when_asked() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("source");
+        let destination = temp.path().join("destination");
+        write(
+            &source,
+            &format!("debug/build/serde/{HASH}/out/libserde.rlib"),
+            4_000,
+        );
+        write(
+            &source,
+            &format!("debug/build/my-app/{HASH}/out/libmy_app.rlib"),
+            4_000,
+        );
+
+        let mut summary = Summary::default();
+        let actions = plan(
+            &dirs(&source, &["my_app"]),
+            &dirs(&destination, &[]),
+            true,
+            &mut summary,
+        )
+        .unwrap();
+        execute(&actions, &destination, &mut summary);
+
+        assert_eq!(summary.units, 2);
+        assert_eq!(summary.local_units, 1);
+        assert!(summary.local_packages.is_empty());
+        assert!(
+            destination
+                .join(format!("debug/build/my-app/{HASH}"))
+                .is_dir()
+        );
+    }
+
+    #[test]
+    fn dates_identical_files_like_the_source_and_touches_the_others() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("source");
+        let destination = temp.path().join("destination");
+        let old = SystemTime::UNIX_EPOCH + Duration::from_secs(1_600_000_000);
+        for (root, changed) in [(&source, "old text"), (&destination, "new text")] {
+            write(root, "pkg/src/same.rs", 50);
+            fs::write(root.join("pkg/src/changed.rs"), changed).unwrap();
+            write(root, "pkg/target/debug/artifact", 50);
+        }
+        write(&destination, "pkg/src/new.rs", 10);
+        for name in ["pkg/src/same.rs", "pkg/src/changed.rs"] {
+            set_mtime(&source.join(name), old).unwrap();
+        }
+        set_mtime(&destination.join("pkg/target/debug/artifact"), old).unwrap();
+
+        let mut summary = Summary::default();
+        let fine = sync_times(
+            &source,
+            &destination,
+            &[destination.join("pkg")],
+            &[],
+            &mut summary,
+        );
+
+        assert!(fine);
+        let modified = |name: &str| {
+            fs::metadata(destination.join(name))
+                .unwrap()
+                .modified()
+                .unwrap()
+        };
+        assert_eq!(modified("pkg/src/same.rs"), old);
+        assert!(modified("pkg/src/changed.rs") > old + Duration::from_secs(1_000_000));
+        assert!(modified("pkg/src/new.rs") > old + Duration::from_secs(1_000_000));
+        assert_eq!(modified("pkg/target/debug/artifact"), old);
+        assert_eq!((summary.dated_files, summary.touched_files), (1, 2));
     }
 }

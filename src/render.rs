@@ -260,6 +260,10 @@ pub fn seed_json(summary: &Summary) -> String {
         "copied_bytes": summary.stats.copied_bytes,
         "already_present": summary.present,
         "left_out_local_packages": summary.local_packages,
+        "workspace_reused": summary.workspace,
+        "workspace_units": summary.local_units,
+        "dated_files": summary.dated_files,
+        "touched_files": summary.touched_files,
         "left_out_path_dependent_builds": summary.path_dependent,
         "failed": summary
             .failed
@@ -339,6 +343,13 @@ pub fn seed_summary(summary: &Summary, home: Option<&Path>, color: bool) -> Stri
             "  {units} {noun}, {} cloned and {} copied",
             format_bytes(stats.cloned_bytes),
             format_bytes(stats.copied_bytes)
+        );
+    }
+    if summary.workspace && summary.local_units > 0 {
+        let _ = writeln!(
+            out,
+            "  Reused {} of them from the packages of the worktree. {} identical source files got the modification time of the source worktree, {} changed or new ones were touched, so Cargo rebuilds exactly what changed",
+            summary.local_units, summary.dated_files, summary.touched_files
         );
     }
     if !summary.local_packages.is_empty() {

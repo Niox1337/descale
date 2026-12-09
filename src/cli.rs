@@ -124,6 +124,10 @@ pub enum WorktreeCommand {
         /// Show what would be cloned without writing anything.
         #[arg(long)]
         dry_run: bool,
+        /// Clone only third party dependencies and leave the packages of the worktree alone,
+        /// which keeps the modification times of your source files untouched.
+        #[arg(long)]
+        no_workspace: bool,
     },
 }
 
