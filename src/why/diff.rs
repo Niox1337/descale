@@ -558,8 +558,8 @@ pub fn analyze(units: &[Unit], scope: &Scope<'_>) -> Findings {
     let mut differ = Differ::new(units);
     let mut packages: BTreeMap<String, PackageFinding> = BTreeMap::new();
     for ((name, ..), sources) in groups {
-        if sources.len() > 1 {
-            let newest = sources
+        let newest = if sources.len() > 1 {
+            sources
                 .values()
                 .flatten()
                 .copied()
@@ -570,7 +570,11 @@ pub fn analyze(units: &[Unit], scope: &Scope<'_>) -> Findings {
                         .field("path")
                         .map(Value::to_string)
                         .unwrap_or_default()
-                });
+                })
+        } else {
+            None
+        };
+        if newest.is_some() {
             for (source, members) in &sources {
                 if Some(source) == newest.as_ref() {
                     continue;
@@ -586,8 +590,11 @@ pub fn analyze(units: &[Unit], scope: &Scope<'_>) -> Findings {
                 entry.bytes += members.iter().map(|&index| units[index].bytes).sum::<u64>();
             }
         }
-        for mut members in sources.into_values() {
-            if members.len() < 2 {
+        for (source, mut members) in sources {
+            // Builds of an older source are counted in full as left over, so they are not
+            // compared with each other and their bytes are not counted a second time.
+            let left_over = newest.as_ref().is_some_and(|newest| *newest != source);
+            if left_over || members.len() < 2 {
                 continue;
             }
             members.sort_by(|&a, &b| newest_first(units, a, b));
@@ -1797,6 +1804,75 @@ pub(crate) mod tests {
                 findings.other_sources[0].bytes
             ),
             (1, 30)
+        );
+    }
+
+    #[test]
+    fn builds_of_an_older_source_are_counted_once_as_left_over() {
+        let other_profile = ITOA_OLD.replace("9469513639638652478", "1");
+        let newer_profile = ITOA_NEW.replace("9469513639638652478", "1");
+        let units = vec![
+            at(
+                unit(
+                    "itoa",
+                    "c6eceebde712ab55",
+                    "debug",
+                    30,
+                    "lib-itoa",
+                    ITOA_OLD,
+                    "0100000000000000",
+                ),
+                10,
+            ),
+            at(
+                unit(
+                    "itoa",
+                    "a1a1a1a1a1a1a1a1",
+                    "debug",
+                    20,
+                    "lib-itoa",
+                    &other_profile,
+                    "0200000000000000",
+                ),
+                20,
+            ),
+            at(
+                unit(
+                    "itoa",
+                    "f0b74617a5b8bcb9",
+                    "debug",
+                    40,
+                    "lib-itoa",
+                    ITOA_NEW,
+                    "0300000000000000",
+                ),
+                30,
+            ),
+            at(
+                unit(
+                    "itoa",
+                    "b2b2b2b2b2b2b2b2",
+                    "debug",
+                    15,
+                    "lib-itoa",
+                    &newer_profile,
+                    "0400000000000000",
+                ),
+                25,
+            ),
+        ];
+        let findings = run(&units, None);
+        assert_eq!(
+            findings.wasted, 15,
+            "only the older copy of the newest source is reclaimable as a duplicate"
+        );
+        assert_eq!(
+            (
+                findings.other_sources[0].units,
+                findings.other_sources[0].bytes
+            ),
+            (2, 50),
+            "both builds of the older source are left over, the newer of them included"
         );
     }
 
