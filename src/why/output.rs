@@ -394,7 +394,7 @@ fn other_sources_line(out: &mut String, sources: &[OtherSource], width: usize) {
         .map(|source| source.package.clone())
         .collect();
     let line = format!(
-        "{} of other versions or sources of {} {} left over from earlier builds, {}, not counted above",
+        "{} of other versions or sources of {} {} left over from earlier builds, {}, not counted above. `descale cache sweep` removes those of versions no worktree uses anymore.",
         plural(units, "build", "builds"),
         name_list(&names),
         if units == 1 { "is" } else { "are" },
