@@ -8,3 +8,14 @@ license = "MIT OR Apache-2.0"
 repository = "https://github.com/Niox1337/descale"
 keywords = ["cargo", "dependencies", "features", "build-cache", "cli"]
 categories = ["development-tools::cargo-plugins", "command-line-utilities"]
+
+[dependencies]
+clap = { version = "4.6", default-features = false, features = [
+    "std",
+    "color",
+    "help",
+    "usage",
+    "error-context",
+    "suggestions",
+    "derive",
+] }
