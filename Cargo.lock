@@ -111,6 +111,7 @@ dependencies = [
  "anstream",
  "anstyle",
  "clap",
+ "libc",
  "serde_json",
  "tempfile",
 ]

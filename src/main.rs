@@ -1,6 +1,7 @@
 mod analysis;
 mod cargo_dirs;
 mod cli;
+mod clone;
 mod disk;
 mod error;
 mod layout;
