@@ -50,7 +50,7 @@ pub struct Analysis {
 ///
 /// A unit counts as duplicated when two worktrees hold the same crate and hash.
 /// The hash already encodes the profile and the target.
-/// The largest copy is kept and every other copy counts as duplicated.
+/// The copy in the earliest listed worktree is kept and every other copy counts as duplicated.
 /// Units of workspace packages are ignored because sharing them saves no compilation.
 pub fn analyze(measured: &[Measured]) -> Analysis {
     let mut analysis = Analysis {
@@ -88,12 +88,9 @@ pub fn analyze(measured: &[Measured]) -> Analysis {
         if holders.len() < 2 {
             continue;
         }
-        let mut kept = 0;
-        for (position, (_, bytes)) in holders.iter().enumerate() {
-            if *bytes > holders[kept].1 {
-                kept = position;
-            }
-        }
+        // The earliest listed worktree keeps its copy so the blame does not move when sizes
+        // differ by a few blocks between runs.
+        let kept = 0;
         let entry = crates.entry(name).or_insert_with(|| DuplicatedCrate {
             name: display.to_owned(),
             copies: 0,
@@ -155,7 +152,7 @@ mod tests {
     }
 
     #[test]
-    fn keeps_the_largest_copy_and_counts_the_rest() {
+    fn keeps_the_first_copy_and_counts_the_rest() {
         let serde = key("debug", "serde", "aaaaaaaaaaaaaaaa");
         let all = [
             measured(&[(serde.clone(), 100)], 10),
@@ -164,12 +161,12 @@ mod tests {
         ];
         let analysis = analyze(&all);
         assert_eq!(analysis.total, 350);
-        assert_eq!(analysis.duplicated, 200);
+        assert_eq!(analysis.duplicated, 220);
         let per_row: Vec<u64> = analysis.rows.iter().map(|row| row.duplicated).collect();
-        assert_eq!(per_row, [100, 0, 100]);
+        assert_eq!(per_row, [0, 120, 100]);
         assert_eq!(analysis.crates[0].name, "serde");
         assert_eq!(analysis.crates[0].copies, 3);
-        assert_eq!(analysis.crates[0].wasted, 200);
+        assert_eq!(analysis.crates[0].wasted, 220);
     }
 
     #[test]
