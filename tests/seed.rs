@@ -138,3 +138,189 @@ fn rebuilds_a_crate_of_the_worktree_whose_sources_differ() {
     let output = run("cargo", &feature, &["run", "-q", "--offline"]);
     assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "value=2");
 }
+
+/// Writes a file below `root`, creating its directory.
+fn write(root: &std::path::Path, relative: &str, text: &str) {
+    let path = root.join(relative);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, text).unwrap();
+}
+
+fn age(path: &std::path::Path) {
+    let old = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_600_000_000);
+    std::fs::File::open(path)
+        .unwrap()
+        .set_modified(old)
+        .unwrap();
+}
+
+/// A workspace whose crates each read something from outside their own directory. The
+/// `feature` branch changes all of those files.
+fn repo_with_crates_that_read_outside_files(root: &std::path::Path) -> std::path::PathBuf {
+    let repo = root.join("repo");
+    write(
+        &repo,
+        "Cargo.toml",
+        "[workspace]\nmembers = [\"crates/*\", \"app\"]\nresolver = \"2\"\n",
+    );
+    for name in ["plain", "outside", "watcher", "linked", "manifest"] {
+        write(
+            &repo,
+            &format!("crates/{name}/Cargo.toml"),
+            &format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"),
+        );
+    }
+    write(
+        &repo,
+        "crates/plain/src/lib.rs",
+        "pub const V: &str = \"plain\";\n",
+    );
+    write(
+        &repo,
+        "crates/outside/src/lib.rs",
+        "pub const V: &str = include_str!(\"../../../docs/note.md\");\n",
+    );
+    write(
+        &repo,
+        "crates/watcher/Cargo.toml",
+        "[package]\nname = \"watcher\"\nversion = \"0.1.0\"\nedition = \"2021\"\nbuild = \"build.rs\"\n",
+    );
+    write(
+        &repo,
+        "crates/watcher/build.rs",
+        "fn main() {\n    println!(\"cargo:rerun-if-changed=../../templates\");\n    let mut names: Vec<_> = std::fs::read_dir(\"../../templates\").unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();\n    names.sort();\n    println!(\"cargo:rustc-env=TEMPLATES={}\", names.join(\",\"));\n}\n",
+    );
+    write(
+        &repo,
+        "crates/watcher/src/lib.rs",
+        "pub const V: &str = env!(\"TEMPLATES\");\n",
+    );
+    write(
+        &repo,
+        "crates/linked/src/lib.rs",
+        "pub const V: &str = include_str!(\"data.txt\");\n",
+    );
+    write(
+        &repo,
+        "crates/manifest/src/lib.rs",
+        "pub const V: &str = env!(\"CARGO_MANIFEST_DIR\");\n",
+    );
+    write(&repo, "docs/note.md", "note one");
+    write(&repo, "templates/a.txt", "a");
+    write(&repo, "templates/b.txt", "b");
+    write(&repo, "shared/data.txt", "data one");
+    std::os::unix::fs::symlink(
+        "../../../shared/data.txt",
+        repo.join("crates/linked/src/data.txt"),
+    )
+    .unwrap();
+    write(
+        &repo,
+        "app/Cargo.toml",
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\nplain = { path = \"../crates/plain\" }\noutside = { path = \"../crates/outside\" }\nwatcher = { path = \"../crates/watcher\" }\nlinked = { path = \"../crates/linked\" }\nmanifest = { path = \"../crates/manifest\" }\n",
+    );
+    write(
+        &repo,
+        "app/src/main.rs",
+        "fn main() {\n    println!(\"{}|{}|{}|{}|{}\", plain::V, outside::V, watcher::V, linked::V, manifest::V);\n}\n",
+    );
+    write(&repo, ".gitignore", "target\n");
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-q", "-m", "initial"]);
+    git(&repo, &["checkout", "-q", "-b", "feature"]);
+    write(&repo, "docs/note.md", "note two");
+    std::fs::remove_file(repo.join("templates/b.txt")).unwrap();
+    write(&repo, "shared/data.txt", "data two");
+    git(
+        &repo,
+        &["commit", "-q", "-a", "-m", "change what the crates read"],
+    );
+    git(&repo, &["checkout", "-q", "main"]);
+    repo
+}
+
+#[cfg(unix)]
+#[test]
+fn rebuilds_crates_that_read_files_of_the_source_worktree() {
+    let temp = tempfile::tempdir().unwrap();
+    let repo = repo_with_crates_that_read_outside_files(temp.path());
+    let feature = temp.path().join("repo-feature");
+    git(
+        &repo,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            feature.to_str().unwrap(),
+            "feature",
+        ],
+    );
+    // The edits of the new worktree are older than the build of the source, so only a
+    // seed that looks at the contents can tell that the builds are out of date.
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+    run("cargo", &repo, &["build", "-q", "--offline"]);
+    for name in ["docs/note.md", "templates", "shared/data.txt"] {
+        age(&feature.join(name));
+    }
+
+    let seeded = descale(&feature, &["worktree", "seed", repo.to_str().unwrap()]);
+    let seeded = String::from_utf8(seeded.stdout).unwrap();
+    assert!(seeded.contains("Left out 3 packages"), "{seeded}");
+    for name in ["outside", "linked", "manifest"] {
+        assert!(seeded.contains(&format!("{name}, ")), "{seeded}");
+    }
+
+    let build = run("cargo", &feature, &["build", "-v", "--offline"]);
+    let log = String::from_utf8_lossy(&build.stderr);
+    assert!(log.contains("Fresh plain"), "plain was rebuilt:\n{log}");
+    for name in ["outside", "watcher", "linked", "manifest"] {
+        assert!(
+            log.contains(&format!("Compiling {name}")),
+            "{name} was not rebuilt:\n{log}"
+        );
+    }
+    let output = run("cargo", &feature, &["run", "-q", "--offline"]);
+    let output = String::from_utf8_lossy(&output.stdout);
+    let manifest = feature.canonicalize().unwrap().join("crates/manifest");
+    assert_eq!(
+        output.trim(),
+        format!("plain|note two|a.txt|data two|{}", manifest.display())
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn leaves_a_worktree_that_has_its_own_builds_alone() {
+    let temp = tempfile::tempdir().unwrap();
+    let repo = repo_with_crates_that_read_outside_files(temp.path());
+    run("cargo", &repo, &["build", "-q", "--offline"]);
+    let feature = temp.path().join("repo-feature");
+    git(
+        &repo,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            feature.to_str().unwrap(),
+            "-b",
+            "other",
+            "main",
+        ],
+    );
+    run("cargo", &feature, &["build", "-q", "--offline"]);
+    let file = feature.join("crates/plain/src/lib.rs");
+    let before = std::fs::metadata(&file).unwrap().modified().unwrap();
+
+    let seeded = descale(&feature, &["worktree", "seed", repo.to_str().unwrap()]);
+    let seeded = String::from_utf8(seeded.stdout).unwrap();
+
+    assert!(seeded.contains("already has builds of them"), "{seeded}");
+    assert_eq!(
+        std::fs::metadata(&file).unwrap().modified().unwrap(),
+        before
+    );
+    let build = run("cargo", &feature, &["build", "-v", "--offline"]);
+    let log = String::from_utf8_lossy(&build.stderr);
+    assert!(!log.contains("Compiling"), "{log}");
+}
