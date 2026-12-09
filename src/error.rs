@@ -9,6 +9,8 @@ pub enum Error {
     NotImplemented(String),
     /// A git command failed, usually because the directory is not inside a repository.
     Git(String),
+    /// Cargo could not describe the workspace.
+    Cargo(String),
     /// An operating system call failed.
     Io { context: String, source: io::Error },
 }
@@ -20,6 +22,7 @@ impl fmt::Display for Error {
                 write!(f, "`descale {command}` is not implemented yet")
             }
             Self::Git(message) => write!(f, "git failed: {message}"),
+            Self::Cargo(message) => write!(f, "cargo failed: {message}"),
             Self::Io { context, source } => write!(f, "{context}: {source}"),
         }
     }

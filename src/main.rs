@@ -1,3 +1,4 @@
+mod cargo_dirs;
 mod cli;
 mod error;
 mod worktree;
