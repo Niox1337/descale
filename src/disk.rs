@@ -116,6 +116,8 @@ impl Walker {
         meta.blocks() * 512
     }
 
+    /// shortcut: reports the logical size and counts every hard link, upgrade when the stable
+    /// standard library exposes file identifiers on Windows.
     #[cfg(not(unix))]
     fn cost(&mut self, meta: &Metadata) -> u64 {
         if meta.is_dir() { 0 } else { meta.len() }
