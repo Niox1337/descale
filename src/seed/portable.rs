@@ -46,7 +46,7 @@ impl SourceTree<'_> {
 /// Reads the sources of units once, many units of a package share them.
 #[derive(Default)]
 pub(super) struct Checker {
-    manifest_dir: HashMap<PathBuf, bool>,
+    manifest_dir: HashMap<(PathBuf, bool), bool>,
 }
 
 impl Checker {
@@ -60,7 +60,12 @@ impl Checker {
             .filter_map(|dir| tree.relative(dir))
             .collect();
         let is_own = |relative: &Path| own.iter().any(|dir| relative.starts_with(dir));
+        // The directory of a package at the root of the worktree is also where the compiler
+        // was started, which debug information names. Only the sources can tell there.
+        let root_package = own.iter().any(|dir| dir.as_os_str().is_empty());
 
+        // The spellings in which the compiler records the sources of this unit.
+        let mut recorded: Vec<Vec<u8>> = Vec::new();
         for file in paths.iter().flat_map(|path| super::dep_info_files(path)) {
             for entry in layout::dep_info_entries(&file) {
                 let absolute = if entry.is_absolute() {
@@ -74,6 +79,17 @@ impl Checker {
                 let Some(relative) = tree.relative(&absolute) else {
                     continue;
                 };
+                let spellings: Vec<PathBuf> = if entry.is_absolute() {
+                    vec![entry.clone()]
+                } else {
+                    tree.roots.iter().map(|root| root.join(&entry)).collect()
+                };
+                recorded.extend(
+                    spellings
+                        .into_iter()
+                        .chain([absolute.clone()])
+                        .map(|path| path.to_string_lossy().into_owned().into_bytes()),
+                );
                 if !is_own(&relative) {
                     return Verdict::Pinned(format!(
                         "reads {} outside of its own directory, which Cargo looks up in the source worktree",
@@ -87,13 +103,26 @@ impl Checker {
                     ));
                 }
                 if absolute.extension().is_some_and(|ext| ext == "rs")
-                    && self.names_manifest_dir(&absolute)
+                    && self.names_build_path(&absolute, root_package)
                 {
                     return Verdict::Pinned(format!(
-                        "embeds the directory of the package through {}, which would be the source worktree's",
+                        "embeds a path of the source worktree through {}",
                         relative.display()
                     ));
                 }
+            }
+        }
+        if !root_package {
+            let needles: Vec<Vec<u8>> = own
+                .iter()
+                .flat_map(|dir| tree.roots.iter().map(move |root| root.join(dir)))
+                .map(|dir| dir.to_string_lossy().into_owned().into_bytes())
+                .collect();
+            if let Some(artifact) = embedding_artifact(paths, &needles, &recorded) {
+                return Verdict::Pinned(format!(
+                    "embeds the directory of the package in {}, which would be the source worktree's",
+                    artifact.file_name().unwrap_or_default().to_string_lossy()
+                ));
             }
         }
 
@@ -127,15 +156,91 @@ impl Checker {
         Verdict::Portable { watched }
     }
 
-    /// Whether the source file takes `CARGO_MANIFEST_DIR` or another path of the build at
-    /// compile time and keeps it. Only include macros use it for a path that is read right away,
-    /// and reading it at run time gives the path of the worktree the program runs in.
-    fn names_manifest_dir(&mut self, file: &Path) -> bool {
+    /// Whether the source file takes a path of the build from Cargo at compile time and keeps
+    /// it. Only include macros use it for a path that is read right away, and reading it at
+    /// run time gives the path of the worktree the program runs in.
+    ///
+    /// The directory of the package is judged by what the compiler produced when the package
+    /// does not sit at the root of the worktree, so this only looks for it in `root_package`.
+    fn names_build_path(&mut self, file: &Path, root_package: bool) -> bool {
         *self
             .manifest_dir
-            .entry(file.to_path_buf())
-            .or_insert_with(|| std::fs::read(file).is_ok_and(|text| keeps_build_path(&text)))
+            .entry((file.to_path_buf(), root_package))
+            .or_insert_with(|| {
+                let variables: &[&[u8]] = if root_package {
+                    &MANIFEST_VARIABLES
+                } else {
+                    &BIN_EXE_VARIABLES
+                };
+                std::fs::read(file).is_ok_and(|text| keeps_build_path(&text, variables))
+            })
     }
+}
+
+/// The first file the compiler produced for a unit that contains one of the `needles` other
+/// than as the start of one of the `recorded` source paths, which metadata lists.
+///
+/// A value of `env!("CARGO_MANIFEST_DIR")` that the program keeps ends up in the library, the
+/// metadata or the executable, while code that is not compiled into this unit, such as test
+/// code in a library, leaves nothing behind.
+fn embedding_artifact(
+    paths: &[PathBuf],
+    needles: &[Vec<u8>],
+    recorded: &[Vec<u8>],
+) -> Option<PathBuf> {
+    let mut files = Vec::new();
+    for path in paths {
+        let Ok(meta) = std::fs::symlink_metadata(path) else {
+            continue;
+        };
+        if meta.is_file() {
+            files.push(path.clone());
+        } else if meta.is_dir() {
+            // The compiled build script sits directly in its directory.
+            files.extend(
+                std::fs::read_dir(path)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Result::ok)
+                    .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
+                    .map(|entry| entry.path()),
+            );
+        }
+    }
+    files
+        .into_iter()
+        .filter(|file| {
+            !file
+                .extension()
+                .is_some_and(|ext| ext == "d" || ext == "json")
+        })
+        .find(|file| {
+            std::fs::read(file).is_ok_and(|bytes| {
+                needles
+                    .iter()
+                    .any(|needle| embeds(&bytes, needle, recorded))
+            })
+        })
+}
+
+/// Whether `needle` occurs in `haystack` somewhere that does not start a recorded path.
+fn embeds(haystack: &[u8], needle: &[u8], recorded: &[Vec<u8>]) -> bool {
+    let Some((&first, rest)) = needle.split_first() else {
+        return false;
+    };
+    let mut from = 0;
+    while let Some(at) = haystack[from..].iter().position(|byte| *byte == first) {
+        let start = from + at;
+        if haystack[start + 1..].starts_with(rest)
+            && !recorded
+                .iter()
+                .any(|path| haystack[start..].starts_with(path))
+        {
+            return true;
+        }
+        from = start + 1;
+    }
+    false
 }
 
 /// Whether a component of `absolute` below the root of the worktree is a symbolic link.
@@ -153,11 +258,10 @@ fn reached_through_symlink(absolute: &Path, relative: &Path) -> bool {
 }
 
 /// Variables of Cargo that hold a path of the worktree the crate is compiled in.
-const PATH_VARIABLES: [&[u8]; 3] = [
-    b"CARGO_MANIFEST_DIR",
-    b"CARGO_MANIFEST_PATH",
-    b"CARGO_BIN_EXE_",
-];
+const MANIFEST_VARIABLES: [&[u8]; 2] = [b"CARGO_MANIFEST_DIR", b"CARGO_MANIFEST_PATH"];
+
+/// Integration tests get the path of the executables of the package from this one.
+const BIN_EXE_VARIABLES: [&[u8]; 1] = [b"CARGO_BIN_EXE_"];
 
 /// Macros that read a file while compiling, so the path they are given is not kept.
 const INCLUDE_MACROS: [&[u8]; 3] = [
@@ -166,8 +270,8 @@ const INCLUDE_MACROS: [&[u8]; 3] = [
     b"include!(concat!(env!(\"",
 ];
 
-fn keeps_build_path(text: &[u8]) -> bool {
-    PATH_VARIABLES.iter().any(|variable| {
+fn keeps_build_path(text: &[u8], variables: &[&[u8]]) -> bool {
+    variables.iter().any(|variable| {
         text.windows(variable.len())
             .enumerate()
             .filter(|(_, window)| window == variable)
@@ -220,7 +324,9 @@ mod tests {
     use std::fs;
     use std::path::PathBuf;
 
-    use super::{Checker, SourceTree, Verdict, keeps_build_path};
+    use super::{
+        BIN_EXE_VARIABLES, Checker, MANIFEST_VARIABLES, SourceTree, Verdict, keeps_build_path,
+    };
 
     /// A source worktree with the package `pkg` at `crates/pkg`, whose unit directory
     /// `unit` holds a dep-info file listing `sources` and a fingerprint that watches `watched`.
@@ -353,25 +459,106 @@ mod tests {
         let included =
             br#"const A: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/data.txt"));"#;
         let wrapped = b"include_bytes!(\n    concat!(\n        env!(\"CARGO_MANIFEST_DIR\"),\n        \"/x\"))";
-        assert!(!keeps_build_path(included));
-        assert!(!keeps_build_path(wrapped));
+        assert!(!keeps_build_path(included, &MANIFEST_VARIABLES));
+        assert!(!keeps_build_path(wrapped, &MANIFEST_VARIABLES));
     }
 
     #[test]
     fn other_uses_of_build_paths_are_kept_in_the_binary() {
-        assert!(keeps_build_path(
-            br#"const ROOT: &str = env!("CARGO_MANIFEST_DIR");"#
-        ));
-        assert!(keeps_build_path(
-            br#"let tool = env!("CARGO_BIN_EXE_mytool");"#
-        ));
-        assert!(keeps_build_path(
+        let keeps = |text: &[u8]| keeps_build_path(text, &MANIFEST_VARIABLES);
+        assert!(keeps(br#"const ROOT: &str = env!("CARGO_MANIFEST_DIR");"#));
+        assert!(keeps(
             b"include_str!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/a\")); let p = option_env!(\"CARGO_MANIFEST_DIR\");"
         ));
-        assert!(!keeps_build_path(b"fn main() { println!(\"hello\") }"));
+        assert!(!keeps(b"fn main() { println!(\"hello\") }"));
         // Read when the program runs, so it names the worktree the program runs in.
-        assert!(!keeps_build_path(
+        assert!(!keeps(
             br#"let dir = std::env::var("CARGO_MANIFEST_DIR").unwrap();"#
         ));
+        assert!(keeps_build_path(
+            br#"let tool = env!("CARGO_BIN_EXE_mytool");"#,
+            &BIN_EXE_VARIABLES
+        ));
+    }
+
+    /// A worktree with the package `pkg` at `dir` (relative to the root), whose unit holds the
+    /// library `artifact` and the source `source`.
+    fn check_artifact(dir: &str, artifact: &[u8], source: &str) -> Verdict {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap().join("repo");
+        let package = root.join(dir);
+        fs::create_dir_all(package.join("src")).unwrap();
+        fs::write(package.join("src/lib.rs"), source).unwrap();
+        let deps = root.join("target/debug/deps");
+        fs::create_dir_all(&deps).unwrap();
+        let text = String::from_utf8_lossy(artifact).replace("{root}", &root.display().to_string());
+        fs::write(
+            deps.join("libpkg-0123456789abcdef.rlib"),
+            text.replace("{pkg}", &package.display().to_string()),
+        )
+        .unwrap();
+        let dep_info = deps.join("pkg-0123456789abcdef.d");
+        let relative = package.join("src/lib.rs");
+        let relative = relative.strip_prefix(&root).unwrap();
+        fs::write(&dep_info, format!("pkg.d: {}\n", relative.display())).unwrap();
+        let packages = BTreeMap::from([("pkg".to_owned(), vec![package.clone()])]);
+        let tree = SourceTree {
+            roots: vec![root.clone()],
+            builds: vec![root.join("target")],
+            packages: &packages,
+        };
+        Checker::default().check(
+            "pkg",
+            &[dep_info, deps.join("libpkg-0123456789abcdef.rlib")],
+            &tree,
+        )
+    }
+
+    #[test]
+    fn the_package_directory_in_the_compiled_unit_decides_for_packages_below_the_root() {
+        // Debug information names the root, code that is not compiled leaves nothing behind.
+        let test_only =
+            "#[cfg(test)]\nmod tests { const ROOT: &str = env!(\"CARGO_MANIFEST_DIR\"); }\n";
+        let verdict = check_artifact("crates/pkg", b"debug info {root} end", test_only);
+        assert_eq!(
+            verdict,
+            Verdict::Portable {
+                watched: Vec::new()
+            }
+        );
+
+        // Metadata lists the source files with their absolute paths, a baked path may continue.
+        let verdict = check_artifact("crates/pkg", b"meta {pkg}/src/lib.rs end", test_only);
+        assert_eq!(
+            verdict,
+            Verdict::Portable {
+                watched: Vec::new()
+            }
+        );
+        let verdict = check_artifact("crates/pkg", b"meta {pkg}/fixtures end", test_only);
+        assert!(matches!(verdict, Verdict::Pinned(_)), "{verdict:?}");
+
+        let kept = "pub const ROOT: &str = env!(\"CARGO_MANIFEST_DIR\");\n";
+        let verdict = check_artifact("crates/pkg", b"const {pkg}\0", kept);
+        let Verdict::Pinned(reason) = verdict else {
+            panic!("{verdict:?}");
+        };
+        assert!(reason.contains("libpkg-0123456789abcdef.rlib"), "{reason}");
+    }
+
+    #[test]
+    fn a_package_at_the_root_is_judged_by_its_sources() {
+        let test_only =
+            "#[cfg(test)]\nmod tests { const ROOT: &str = env!(\"CARGO_MANIFEST_DIR\"); }\n";
+        let verdict = check_artifact(".", b"debug info {root} end", test_only);
+        assert!(matches!(verdict, Verdict::Pinned(_)), "{verdict:?}");
+        let clean = "pub fn f() {}\n";
+        let verdict = check_artifact(".", b"debug info {root} end", clean);
+        assert_eq!(
+            verdict,
+            Verdict::Portable {
+                watched: Vec::new()
+            }
+        );
     }
 }

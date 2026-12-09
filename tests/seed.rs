@@ -174,7 +174,9 @@ fn repo_with_crates_that_read_outside_files(root: &std::path::Path) -> std::path
         "Cargo.toml",
         "[workspace]\nmembers = [\"crates/*\", \"app\"]\nresolver = \"2\"\n",
     );
-    for name in ["plain", "outside", "watcher", "linked", "manifest"] {
+    for name in [
+        "plain", "outside", "watcher", "linked", "manifest", "testuse",
+    ] {
         write(
             &repo,
             &format!("crates/{name}/Cargo.toml"),
@@ -213,6 +215,11 @@ fn repo_with_crates_that_read_outside_files(root: &std::path::Path) -> std::path
     );
     write(
         &repo,
+        "crates/testuse/src/lib.rs",
+        "pub const V: &str = \"testuse\";\n#[cfg(test)]\nmod tests {\n    const ROOT: &str = env!(\"CARGO_MANIFEST_DIR\");\n}\n",
+    );
+    write(
+        &repo,
         "crates/manifest/src/lib.rs",
         "pub const V: &str = env!(\"CARGO_MANIFEST_DIR\");\n",
     );
@@ -228,12 +235,12 @@ fn repo_with_crates_that_read_outside_files(root: &std::path::Path) -> std::path
     write(
         &repo,
         "app/Cargo.toml",
-        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\nplain = { path = \"../crates/plain\" }\noutside = { path = \"../crates/outside\" }\nwatcher = { path = \"../crates/watcher\" }\nlinked = { path = \"../crates/linked\" }\nmanifest = { path = \"../crates/manifest\" }\n",
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\nplain = { path = \"../crates/plain\" }\noutside = { path = \"../crates/outside\" }\nwatcher = { path = \"../crates/watcher\" }\nlinked = { path = \"../crates/linked\" }\nmanifest = { path = \"../crates/manifest\" }\ntestuse = { path = \"../crates/testuse\" }\n",
     );
     write(
         &repo,
         "app/src/main.rs",
-        "fn main() {\n    println!(\"{}|{}|{}|{}|{}\", plain::V, outside::V, watcher::V, linked::V, manifest::V);\n}\n",
+        "fn main() {\n    println!(\"{}|{}|{}|{}|{}|{}\", plain::V, outside::V, watcher::V, linked::V, manifest::V, testuse::V);\n}\n",
     );
     write(&repo, ".gitignore", "target\n");
     git(&repo, &["init", "-q", "-b", "main"]);
@@ -284,7 +291,12 @@ fn rebuilds_crates_that_read_files_of_the_source_worktree() {
 
     let build = run("cargo", &feature, &["build", "-v", "--offline"]);
     let log = String::from_utf8_lossy(&build.stderr);
-    assert!(log.contains("Fresh plain"), "plain was rebuilt:\n{log}");
+    for name in ["plain", "testuse"] {
+        assert!(
+            log.contains(&format!("Fresh {name}")),
+            "{name} was rebuilt:\n{log}"
+        );
+    }
     for name in ["outside", "watcher", "linked", "manifest"] {
         assert!(
             log.contains(&format!("Compiling {name}")),
@@ -296,7 +308,10 @@ fn rebuilds_crates_that_read_files_of_the_source_worktree() {
     let manifest = feature.canonicalize().unwrap().join("crates/manifest");
     assert_eq!(
         output.trim(),
-        format!("plain|note two|a.txt|data two|{}", manifest.display())
+        format!(
+            "plain|note two|a.txt|data two|{}|testuse",
+            manifest.display()
+        )
     );
 }
 
