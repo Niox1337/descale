@@ -17,6 +17,8 @@ pub enum Error {
     Trim(String),
     /// The compiler could not be run, for example because the pinned toolchain is not installed.
     Rustc(String),
+    /// A `descale report` that could not measure anything.
+    Report(String),
     /// An operating system call failed.
     Io { context: String, source: io::Error },
 }
@@ -25,7 +27,7 @@ impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Git(message) => write!(f, "git failed: {message}"),
-            Self::Seed(message) | Self::Sweep(message) | Self::Trim(message) => f.write_str(message),
+            Self::Seed(message) | Self::Sweep(message) | Self::Trim(message) | Self::Report(message) => f.write_str(message),
             Self::Cargo(message) => write!(f, "cargo failed: {message}"),
             Self::Rustc(message) => write!(f, "rustc failed: {message}"),
             Self::Io { context, source } => write!(f, "{context}: {source}"),

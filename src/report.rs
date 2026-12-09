@@ -2,6 +2,7 @@
 
 use std::env;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::thread;
 
 use crate::analysis::{self, Measured};
@@ -20,20 +21,38 @@ const METADATA_PARALLELISM: usize = 8;
 /// Audits the build directories of every worktree of the repository containing `dir` and prints the result.
 pub fn run(ctx: &Context) -> Result<Outcome, Error> {
     let dir = ctx.dir.as_path();
-    let worktrees: Vec<Worktree> = worktree::list(dir)?
-        .into_iter()
-        .filter(|worktree| !worktree.bare)
-        .collect();
+    let listed = match worktree::list(dir) {
+        Ok(listed) => listed,
+        Err(Error::Git(_)) => vec![single_workspace(dir)?],
+        Err(other) => return Err(other),
+    };
+    let worktrees: Vec<Worktree> = listed.into_iter().filter(|worktree| !worktree.bare).collect();
+
+    let bloat_job = {
+        let ctx = ctx.clone();
+        thread::spawn(move || crate::deps::summarize(&ctx).ok())
+    };
+    let subdir = workspace_subdir(dir, &worktrees);
 
     let mut skipped = Vec::new();
     let mut resolved = Vec::new();
-    for (worktree, result) in worktrees.iter().zip(resolve_all(&worktrees)) {
+    for (worktree, result) in worktrees.iter().zip(resolve_all(&worktrees, &subdir)) {
         match result {
             Ok(dirs) => resolved.push((worktree, dirs)),
             Err(reason) => skipped.push(Skipped {
                 path: worktree.path.clone(),
                 reason,
             }),
+        }
+    }
+
+    if resolved.is_empty() {
+        if let Some(first) = skipped.first() {
+            return Err(Error::Report(format!(
+                "no worktree could be measured, {}: {}",
+                first.path.display(),
+                first.reason
+            )));
         }
     }
 
@@ -78,7 +97,15 @@ pub fn run(ctx: &Context) -> Result<Outcome, Error> {
     let orphans = orphans::find(&worktrees, &configured, &mut walker);
     let analysis = analysis::analyze(&measured);
     let home = home_directory();
-    let bloat = crate::deps::summarize(ctx).ok();
+    let bloat = bloat_job.join().ok().flatten();
+    let mut notes = Vec::new();
+    for variable in ["CARGO_TARGET_DIR", "CARGO_BUILD_TARGET_DIR", "CARGO_BUILD_BUILD_DIR"] {
+        if env::var_os(variable).is_some() {
+            notes.push(format!(
+                "{variable} is set in this environment, so it applies to every worktree. Unset it to measure the target directory of each worktree."
+            ));
+        }
+    }
     let report = Report {
         measured: &measured,
         analysis: &analysis,
@@ -87,6 +114,7 @@ pub fn run(ctx: &Context) -> Result<Outcome, Error> {
         unreadable: walker.unreadable(),
         home: home.as_deref(),
         bloat: bloat.as_ref(),
+        notes: &notes,
     };
 
     let text = if ctx.json {
@@ -122,14 +150,76 @@ fn distinct_directories(dirs: &BuildDirs) -> Vec<(PathBuf, PathBuf)> {
     }
 }
 
+/// A Cargo workspace outside any git repository, reported as its only worktree.
+fn single_workspace(dir: &Path) -> Result<Worktree, Error> {
+    let output = Command::new("cargo")
+        .current_dir(dir)
+        .env("RUSTUP_AUTO_INSTALL", "0")
+        .args(["locate-project", "--workspace", "--message-format", "plain"])
+        .output();
+    let root = output
+        .ok()
+        .filter(|output| output.status.success())
+        .and_then(|output| {
+            let manifest = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+            Path::new(&manifest).parent().map(Path::to_path_buf)
+        });
+    match root {
+        Some(path) => Ok(Worktree {
+            path,
+            branch: None,
+            bare: false,
+            detached: false,
+            locked: false,
+            prunable: false,
+        }),
+        None => Err(Error::Report(
+            "descale report audits the worktrees of a git repository, run it inside one or inside a Cargo project".to_owned(),
+        )),
+    }
+}
+
+/// The location of the Cargo workspace below the root of the worktree that contains `dir`,
+/// empty when the workspace is at the root or cannot be found.
+fn workspace_subdir(dir: &Path, worktrees: &[Worktree]) -> PathBuf {
+    let canonical = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let here = canonical(dir);
+    let owner = worktrees
+        .iter()
+        .filter(|worktree| here.starts_with(canonical(&worktree.path)))
+        .max_by_key(|worktree| worktree.path.components().count());
+    let Some(owner) = owner else {
+        return PathBuf::new();
+    };
+    let output = Command::new("cargo")
+        .current_dir(dir)
+        .env("RUSTUP_AUTO_INSTALL", "0")
+        .args(["locate-project", "--workspace", "--message-format", "plain"])
+        .output();
+    let Ok(output) = output else {
+        return PathBuf::new();
+    };
+    if !output.status.success() {
+        return PathBuf::new();
+    }
+    let manifest = String::from_utf8_lossy(&output.stdout);
+    let Some(workspace) = Path::new(manifest.trim()).parent() else {
+        return PathBuf::new();
+    };
+    canonical(workspace)
+        .strip_prefix(canonical(&owner.path))
+        .map(Path::to_path_buf)
+        .unwrap_or_default()
+}
+
 /// Resolves the build directories of all worktrees, a few at a time.
-fn resolve_all(worktrees: &[Worktree]) -> Vec<Result<BuildDirs, String>> {
+fn resolve_all(worktrees: &[Worktree], subdir: &Path) -> Vec<Result<BuildDirs, String>> {
     let mut results = Vec::with_capacity(worktrees.len());
     for batch in worktrees.chunks(METADATA_PARALLELISM) {
         thread::scope(|scope| {
             let handles: Vec<_> = batch
                 .iter()
-                .map(|worktree| scope.spawn(|| resolve_one(worktree)))
+                .map(|worktree| scope.spawn(|| resolve_one(worktree, subdir)))
                 .collect();
             for handle in handles {
                 results.push(
@@ -143,11 +233,15 @@ fn resolve_all(worktrees: &[Worktree]) -> Vec<Result<BuildDirs, String>> {
     results
 }
 
-fn resolve_one(worktree: &Worktree) -> Result<BuildDirs, String> {
+fn resolve_one(worktree: &Worktree, subdir: &Path) -> Result<BuildDirs, String> {
     if !worktree.path.is_dir() {
         return Err("directory is missing".to_owned());
     }
-    cargo_dirs::resolve(&worktree.path).map_err(|err| match err {
+    let workspace = worktree.path.join(subdir);
+    if !workspace.is_dir() {
+        return Err(format!("has no directory {}", subdir.display()));
+    }
+    cargo_dirs::resolve(&workspace).map_err(|err| match err {
         Error::Cargo(message) => message,
         other => other.to_string(),
     })

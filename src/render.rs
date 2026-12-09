@@ -35,6 +35,8 @@ pub struct Report<'a> {
     pub home: Option<&'a Path>,
     /// Dependency bloat of the workspace the command ran in, when it could be resolved.
     pub bloat: Option<&'a crate::deps::Summary>,
+    /// Remarks about the environment that change how the numbers read.
+    pub notes: &'a [String],
 }
 
 /// Renders the report. With `color` the output contains ANSI escape sequences.
@@ -89,6 +91,9 @@ pub fn render(report: &Report<'_>, color: bool) -> String {
         for skipped in report.skipped {
             let _ = writeln!(out, "  {}  {}", display_path(&skipped.path, report.home), skipped.reason);
         }
+    }
+    for note in report.notes {
+        let _ = writeln!(out, "\n{note}");
     }
     if report.unreadable > 0 {
         let (count, noun) = match report.unreadable {
@@ -448,6 +453,7 @@ mod tests {
             unreadable: 0,
             home: Some(Path::new("/home/u")),
             bloat: None,
+            notes: &[],
         };
 
         let text = render(&report, false);
