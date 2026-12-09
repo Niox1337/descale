@@ -12,6 +12,7 @@ mod fingerprint;
 mod output;
 
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::thread;
 
 use crate::cargo_dirs::{self, BuildDirs};
@@ -29,13 +30,17 @@ use output::{Entry, Why};
 /// Number of `cargo metadata` processes that run at the same time.
 const METADATA_PARALLELISM: usize = 8;
 
+/// Greatest number of threads that read fingerprints at the same time.
+const READ_PARALLELISM: usize = 8;
+
 /// Explains why packages are compiled more than once in the build directories of every
 /// worktree of the repository containing the current directory.
 pub fn run(ctx: &Context, package: Option<&str>) -> Result<Outcome, Error> {
-    let worktrees: Vec<Worktree> = worktree::list(&ctx.dir)?
-        .into_iter()
-        .filter(|worktree| !worktree.bare)
-        .collect();
+    let worktrees: Vec<Worktree> = match worktree::list(&ctx.dir) {
+        Ok(list) => list.into_iter().filter(|worktree| !worktree.bare).collect(),
+        Err(Error::Git(_)) => vec![single_worktree(&ctx.dir)],
+        Err(other) => return Err(other),
+    };
 
     let mut walker = Walker::new();
     let mut owners: Vec<(PathBuf, usize)> = Vec::new();
@@ -61,7 +66,7 @@ pub fn run(ctx: &Context, package: Option<&str>) -> Result<Outcome, Error> {
             owners.push((canonical, entries.len()));
             let mut units = collect_units(&dirs.build, &mut walker);
             diff::settle_actions(&mut units);
-            let findings = diff::analyze(&units, package);
+            let findings = diff::analyze(&units, package, &|var| std::env::var(var).ok());
             (units, findings)
         } else {
             (Vec::new(), Findings::default())
@@ -73,6 +78,11 @@ pub fn run(ctx: &Context, package: Option<&str>) -> Result<Outcome, Error> {
             units,
             findings,
         });
+    }
+
+    if entries.is_empty() {
+        let reason = skipped.first().map_or_else(|| "no worktree found".to_owned(), |skipped| skipped.reason.clone());
+        return Err(Error::Cargo(format!("nothing to analyze, {reason}")));
     }
 
     let home = home_directory();
@@ -91,29 +101,82 @@ pub fn run(ctx: &Context, package: Option<&str>) -> Result<Outcome, Error> {
     Ok(if why.has_findings() { Outcome::Findings } else { Outcome::Clean })
 }
 
-/// Reads every unit of the build directory `root` that has a fingerprint.
+/// The Cargo workspace containing `dir` as the only worktree, for directories outside a git
+/// repository. Without a workspace, `dir` itself.
+fn single_worktree(dir: &Path) -> Worktree {
+    let root = Command::new("cargo")
+        .args(["locate-project", "--workspace", "--message-format", "plain"])
+        .current_dir(dir)
+        .output()
+        .ok()
+        .filter(|output| output.status.success())
+        .and_then(|output| {
+            let manifest = PathBuf::from(String::from_utf8_lossy(&output.stdout).trim());
+            manifest.parent().map(Path::to_path_buf)
+        })
+        .unwrap_or_else(|| dir.to_path_buf());
+    Worktree {
+        path: root,
+        branch: None,
+        bare: false,
+        detached: false,
+        locked: false,
+        prunable: false,
+    }
+}
+
+/// Reads every unit of the build directory `root`. A unit without a readable fingerprint is
+/// kept with an empty one so that it is counted as incomplete.
 fn collect_units(root: &Path, walker: &mut Walker) -> Vec<Unit> {
     if !root.is_dir() {
         return Vec::new();
     }
     let classification = layout::classify(root, walker);
-    let mut units = Vec::new();
-    for (key, paths) in classification.units {
-        let Some(files) = fingerprint::read_unit(&paths) else {
-            continue;
-        };
-        let bytes = paths.iter().map(|path| walker.size(path)).sum();
-        units.push(Unit {
-            package: key.name,
-            hash: key.hash,
-            location: key.profile,
-            bytes,
-            action: files.action,
-            fingerprint: files.fingerprint,
-            proc_macro: files.proc_macro,
-        });
-    }
+    let units: Vec<(layout::UnitKey, Vec<PathBuf>)> = classification.units.into_iter().collect();
+    let files = read_all(&units);
     units
+        .into_iter()
+        .zip(files)
+        .map(|((key, paths), files)| {
+            let files = files.unwrap_or_else(|| fingerprint::UnitFiles {
+                fingerprint: fingerprint::Fingerprint::from_text("", None, None),
+                action: fingerprint::Action::Unknown,
+                proc_macro: false,
+            });
+            Unit {
+                package: key.name,
+                hash: key.hash,
+                location: key.profile,
+                bytes: paths.iter().map(|path| walker.size(path)).sum(),
+                action: files.action,
+                fingerprint: files.fingerprint,
+                proc_macro: files.proc_macro,
+            }
+        })
+        .collect()
+}
+
+/// Reads the fingerprints and artifacts of `units` on several threads, in order.
+fn read_all(units: &[(layout::UnitKey, Vec<PathBuf>)]) -> Vec<Option<fingerprint::UnitFiles>> {
+    let threads = thread::available_parallelism().map_or(1, |count| count.get()).min(READ_PARALLELISM);
+    let chunk = units.len().div_ceil(threads).max(1);
+    thread::scope(|scope| {
+        let handles: Vec<_> = units
+            .chunks(chunk)
+            .map(|part| {
+                let handle = scope.spawn(move || {
+                    part.iter()
+                        .map(|(_, paths)| fingerprint::read_unit(paths))
+                        .collect::<Vec<_>>()
+                });
+                (part.len(), handle)
+            })
+            .collect();
+        handles
+            .into_iter()
+            .flat_map(|(len, handle)| handle.join().unwrap_or_else(|_| (0..len).map(|_| None).collect()))
+            .collect()
+    })
 }
 
 /// Resolves the build directories of all worktrees, a few at a time.
