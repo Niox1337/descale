@@ -550,6 +550,8 @@ mod tests {
         ));
     }
 
+    // These write the paths of the compiled files the Unix way.
+    #[cfg(unix)]
     /// A worktree with the package `pkg` at `dir` (relative to the root), whose unit holds the
     /// library `artifact` and the source `source`.
     fn check_artifact(dir: &str, artifact: &[u8], source: &str) -> Verdict {
@@ -583,6 +585,7 @@ mod tests {
         )
     }
 
+    #[cfg(unix)]
     #[test]
     fn the_package_directory_in_the_compiled_unit_decides_for_packages_below_the_root() {
         // Debug information names the root, code that is not compiled leaves nothing behind.
@@ -615,6 +618,7 @@ mod tests {
         assert!(reason.contains("libpkg-0123456789abcdef.rlib"), "{reason}");
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_package_at_the_root_is_judged_by_its_sources() {
         let test_only =
