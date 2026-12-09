@@ -21,8 +21,11 @@ const MAX_PROFILE_DEPTH: usize = 3;
 /// Bytes read from the first line of a dep-info file.
 const DEP_INFO_LINE_LIMIT: u64 = 64 * 1024;
 
-/// Upper bound on dep-info files parsed while looking for a source directory.
+/// Upper bound on dep-info files parsed while looking for source files.
 const HINT_FILE_LIMIT: usize = 500;
+
+/// Upper bound on distinct source files returned by `source_hints`.
+const HINT_PATH_LIMIT: usize = 512;
 
 /// Marker entries that identify a profile directory such as `target/debug`.
 const PROFILE_MARKERS: [&str; 5] = [".cargo-lock", ".fingerprint", "build", "deps", "incremental"];
@@ -246,8 +249,8 @@ pub fn looks_like_build_dir(dir: &Path) -> bool {
         .any(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()) && is_profile_root(&entry.path()))
 }
 
-/// Reads the source files of workspace crates from the dep-info files that sit next to the
-/// final artifacts of each profile. Build directories that hold only intermediate artifacts
+/// Reads the source files listed in the dep-info files that sit next to the final artifacts
+/// of each profile. Build directories that hold only intermediate artifacts
 /// have no such files and yield nothing.
 pub fn source_hints(root: &Path) -> Vec<PathBuf> {
     let mut profiles = Vec::new();
@@ -270,7 +273,10 @@ pub fn source_hints(root: &Path) -> Vec<PathBuf> {
                 return hints.into_iter().collect();
             }
             parsed += 1;
-            hints.extend(dep_info_source(&file));
+            hints.extend(dep_info_sources(&file));
+            if hints.len() >= HINT_PATH_LIMIT {
+                return hints.into_iter().take(HINT_PATH_LIMIT).collect();
+            }
         }
     }
     hints.into_iter().collect()
@@ -336,35 +342,47 @@ fn split_hash(file_name: &str) -> Option<NameParts<'_>> {
     None
 }
 
-/// Returns the first source file listed in a dep-info file, unless it belongs to a registry,
-/// a git checkout or the Rust toolchain.
-fn dep_info_source(path: &Path) -> Option<PathBuf> {
+/// Returns the source files listed on the first line of a dep-info file, without those that
+/// belong to a registry, a git checkout or the Rust toolchain.
+fn dep_info_sources(path: &Path) -> Vec<PathBuf> {
     let mut line = String::new();
-    let file = fs::File::open(path).ok()?;
-    BufReader::new(file.take(DEP_INFO_LINE_LIMIT))
-        .read_line(&mut line)
-        .ok()?;
-    let (_, sources) = line.split_once(": ")?;
-    let mut source = String::new();
-    let mut chars = sources.trim_start().chars().peekable();
+    let Ok(file) = fs::File::open(path) else {
+        return Vec::new();
+    };
+    if BufReader::new(file.take(DEP_INFO_LINE_LIMIT)).read_line(&mut line).is_err() {
+        return Vec::new();
+    }
+    let Some((_, sources)) = line.split_once(": ") else {
+        return Vec::new();
+    };
+    let mut paths = Vec::new();
+    let mut current = String::new();
+    let mut chars = sources.trim_end().chars().peekable();
     while let Some(ch) = chars.next() {
         match ch {
             '\\' if chars.peek() == Some(&' ') => {
-                source.push(' ');
+                current.push(' ');
                 chars.next();
             }
-            ' ' => break,
-            _ => source.push(ch),
+            ' ' => paths.push(std::mem::take(&mut current)),
+            _ => current.push(ch),
         }
     }
-    let source = PathBuf::from(source);
-    let external = source.components().any(|component| {
+    paths.push(current);
+    paths
+        .into_iter()
+        .map(PathBuf::from)
+        .filter(|source| source.is_absolute() && !is_external_source(source))
+        .collect()
+}
+
+fn is_external_source(source: &Path) -> bool {
+    source.components().any(|component| {
         matches!(
             component.as_os_str().to_str(),
             Some("registry" | "checkouts" | "rustlib")
         )
-    });
-    (source.is_absolute() && !external).then_some(source)
+    })
 }
 
 /// Distinct (profile, name) pairs of the units in `usage`.
@@ -383,7 +401,7 @@ mod tests {
     use std::fs;
     use std::path::Path;
 
-    use super::{Layout, NameParts, dep_info_source, scan, split_hash, unit_names};
+    use super::{Layout, NameParts, dep_info_sources, scan, split_hash, unit_names};
     use crate::disk::Walker;
 
     const HASH_A: &str = "06a19cdac396b6d9";
@@ -500,21 +518,43 @@ mod tests {
     }
 
     #[test]
-    fn reads_source_from_dep_info_and_skips_registry_crates() {
+    fn lists_every_local_source_and_skips_registry_crates() {
         let dir = tempfile::tempdir().unwrap();
-        let registry = dir.path().join("registry.d");
+        let root = dir.path();
+        let registry = root.join(".cargo/registry/src/index/itoa-1.0.0/src/lib.rs");
+        let first = root.join("work/src/lib.rs");
+        let second = root.join("work/build.rs");
+        let info = root.join("local.d");
         fs::write(
-            &registry,
-            "/t/out.rlib: /home/u/.cargo/registry/src/index/itoa-1.0.0/src/lib.rs\n",
+            &info,
+            format!(
+                "{}: {} {} {}\n",
+                root.join("out.rlib").display(),
+                registry.display(),
+                first.display(),
+                second.display()
+            ),
         )
         .unwrap();
-        assert_eq!(dep_info_source(&registry), None);
+        assert_eq!(dep_info_sources(&info), [first, second]);
 
-        let local = dir.path().join("local.d");
-        fs::write(&local, "/t/out.rlib: /work/my\\ app/src/lib.rs /work/my\\ app/src/a.rs\n").unwrap();
+        let only_registry = root.join("registry.d");
+        fs::write(&only_registry, format!("out: {}\n", registry.display())).unwrap();
+        assert!(dep_info_sources(&only_registry).is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn reads_escaped_spaces_in_dep_info() {
+        let dir = tempfile::tempdir().unwrap();
+        let info = dir.path().join("spaced.d");
+        fs::write(&info, "/t/out.rlib: /work/my\\ app/src/lib.rs /work/my\\ app/src/a.rs\n").unwrap();
         assert_eq!(
-            dep_info_source(&local),
-            Some(Path::new("/work/my app/src/lib.rs").to_path_buf())
+            dep_info_sources(&info),
+            [
+                Path::new("/work/my app/src/lib.rs").to_path_buf(),
+                Path::new("/work/my app/src/a.rs").to_path_buf()
+            ]
         );
     }
 }
