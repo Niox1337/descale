@@ -3,8 +3,8 @@
 //! Seeding clones the compiled third party crates of one worktree into another one, so the
 //! first build of the new worktree only compiles the packages of the workspace itself.
 
-use std::collections::BTreeSet;
-use std::path::{Path, PathBuf};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use crate::cargo_dirs::{self, BuildDirs};
@@ -17,8 +17,10 @@ use crate::render;
 use crate::sweep::lock::{self, Held};
 use crate::worktree::{self, Worktree};
 
+mod portable;
 mod times;
 
+use portable::{Checker, SourceTree, Verdict};
 use times::sync_times;
 
 /// What a seed run did or would do.
@@ -31,6 +33,8 @@ pub struct Summary {
     pub units: usize,
     /// Packages inside the worktrees that were not cloned because Cargo recompiles them.
     pub local_packages: BTreeSet<String>,
+    /// Packages of the worktree left out although the workspace is reused, with the reason.
+    pub pinned: BTreeMap<String, String>,
     /// Units the source has, cloned or not.
     pub source_units: usize,
     /// Units left out because files they wrote refer to the directory of the source.
@@ -48,10 +52,28 @@ pub struct Summary {
     pub touched_files: usize,
     /// Whether the units of the worktree's own packages were reused.
     pub workspace: bool,
+    /// Why the packages of the worktree were not reused although that was asked for.
+    pub workspace_note: Option<String>,
     /// Units that could not be cloned, with the reason.
     pub failed: Vec<(String, String)>,
     pub stats: Stats,
     pub elapsed: Duration,
+}
+
+impl Summary {
+    /// Forgets what planning counted, so the same run can be planned again.
+    fn clear_plan(&mut self) {
+        self.units = 0;
+        self.source_units = 0;
+        self.path_dependent = 0;
+        self.planned_bytes = 0;
+        self.present = 0;
+        self.local_units = 0;
+        self.dated_files = 0;
+        self.touched_files = 0;
+        self.local_packages.clear();
+        self.pinned.clear();
+    }
 }
 
 /// One path to clone.
@@ -99,27 +121,60 @@ pub fn run(ctx: &Context, source: &Path, dry_run: bool, workspace: bool) -> Resu
     } else {
         Some(lock_builds(&source_dirs, &destination_dirs)?)
     };
-    let reuse_workspace = workspace
-        && (dry_run
-            || sync_times(
-                &source.path,
-                &destination.path,
-                &destination_local.dirs,
-                &[
-                    destination_dirs.build.clone(),
-                    destination_dirs.target.clone(),
-                ],
-                &mut summary,
-            ));
-    summary.workspace = reuse_workspace;
-    let actions = plan(
+    let tree_packages = source_local.roots;
+    let tree = SourceTree {
+        roots: spellings(&source.path),
+        builds: spellings(&source_dirs.build),
+        packages: &tree_packages,
+    };
+    let mut reuse_workspace = workspace;
+    let local_names: BTreeSet<String> = source_dirs
+        .packages
+        .union(&destination_dirs.packages)
+        .cloned()
+        .collect();
+    if reuse_workspace && has_local_builds(&destination_dirs.build, &local_names) {
+        summary.workspace_note =
+            Some("this worktree already has builds of them, new modification times would make them wrong".to_owned());
+        reuse_workspace = false;
+    }
+    let mut checker = Checker::default();
+    let mut plan = plan(
         &source_dirs,
         &destination_dirs,
-        reuse_workspace,
+        reuse_workspace.then_some(&tree),
+        &mut checker,
         &mut summary,
     )?;
+    if reuse_workspace && !dry_run && summary.local_units > 0 {
+        let skip = [
+            destination_dirs.build.clone(),
+            destination_dirs.target.clone(),
+        ];
+        let watched: Vec<PathBuf> = plan.watched.iter().cloned().collect();
+        if let Err(reason) = sync_times(
+            &source.path,
+            &destination.path,
+            &destination_local.dirs,
+            &watched,
+            &skip,
+            &mut summary,
+        ) {
+            summary.workspace_note = Some(reason);
+            summary.clear_plan();
+            reuse_workspace = false;
+            plan = self::plan(
+                &source_dirs,
+                &destination_dirs,
+                None,
+                &mut checker,
+                &mut summary,
+            )?;
+        }
+    }
+    summary.workspace = reuse_workspace;
     if !dry_run {
-        execute(&actions, &destination_dirs.build, &mut summary);
+        execute(&plan.actions, &destination_dirs.build, &mut summary);
     }
     summary.elapsed = started.elapsed();
 
@@ -131,6 +186,42 @@ pub fn run(ctx: &Context, source: &Path, dry_run: bool, workspace: bool) -> Resu
     };
     crate::ui::print(&text)?;
     Ok(Outcome::Clean)
+}
+
+/// A path as given and, when it differs, as the file system resolves it.
+fn spellings(path: &Path) -> Vec<PathBuf> {
+    let mut all = vec![normalize(path)];
+    let resolved = canonical(path);
+    if resolved != all[0] {
+        all.push(resolved);
+    }
+    all
+}
+
+/// Resolves `.` and `..` by looking at the text of the path only.
+fn normalize(path: &Path) -> PathBuf {
+    let mut result = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir
+                if matches!(result.components().next_back(), Some(Component::Normal(_))) =>
+            {
+                result.pop();
+            }
+            other => result.push(other),
+        }
+    }
+    result
+}
+
+/// Whether the build directory holds units of packages of the worktree, built there.
+fn has_local_builds(build: &Path, packages: &BTreeSet<String>) -> bool {
+    build.is_dir()
+        && layout::classify(build, &mut Walker::new())
+            .units
+            .keys()
+            .any(|key| packages.contains(&key.name.replace('-', "_")))
 }
 
 /// Takes a shared Cargo lock on the source, so several seeds may read it at once, and an
@@ -207,13 +298,23 @@ fn matching_worktree<'a>(worktrees: &'a [Worktree], path: &Path) -> Result<&'a W
         })
 }
 
-/// Decides which paths of the source build directory to clone.
+/// What to clone and which files of the worktree the cloned builds watch.
+struct Plan {
+    actions: Vec<Action>,
+    /// Paths relative to the worktree root that cloned builds of its packages check outside of
+    /// the directories of those packages.
+    watched: BTreeSet<PathBuf>,
+}
+
+/// Decides which paths of the source build directory to clone. The builds of the worktree's
+/// own packages are cloned only when the source `tree` is given.
 fn plan(
     source: &BuildDirs,
     destination: &BuildDirs,
-    reuse_workspace: bool,
+    tree: Option<&SourceTree<'_>>,
+    checker: &mut Checker,
     summary: &mut Summary,
-) -> Result<Vec<Action>, Error> {
+) -> Result<Plan, Error> {
     if canonical(&source.build) == canonical(&destination.build) {
         return Err(Error::Seed(
             "both worktrees already use the same build directory".to_owned(),
@@ -231,53 +332,111 @@ fn plan(
         .chain(&destination.packages)
         .collect();
     let needles = path_needles(&source.build);
+    // Builds of the worktree also must not bake in the path of the worktree itself.
+    let local_needles: Vec<Vec<u8>> = needles
+        .iter()
+        .cloned()
+        .chain(tree.into_iter().flat_map(|tree| {
+            tree.roots
+                .iter()
+                .map(|root| root.to_string_lossy().into_owned().into_bytes())
+        }))
+        .collect();
     let classification = layout::classify(&source.build, &mut Walker::new());
-    let mut actions = Vec::new();
+    let mut plan = Plan {
+        actions: Vec::new(),
+        watched: BTreeSet::new(),
+    };
     for (key, paths) in classification.units {
         summary.source_units += 1;
         let name = key.name.replace('-', "_");
         let local = packages.contains(&name) || has_local_source(&paths, &needles);
-        if local && !reuse_workspace {
-            summary.local_packages.insert(key.name);
-            continue;
+        if local {
+            let Some(tree) = tree else {
+                summary.local_packages.insert(key.name);
+                continue;
+            };
+            if !present_in(source, destination, &paths) {
+                match checker.check(&name, &paths, tree) {
+                    Verdict::Pinned(reason) => {
+                        summary.pinned.entry(key.name).or_insert(reason);
+                        continue;
+                    }
+                    Verdict::Portable { watched } => plan.watched.extend(watched),
+                }
+            }
         }
-        let targets: Vec<PathBuf> = paths
-            .iter()
-            .filter_map(|path| path.strip_prefix(&source.build).ok())
-            .map(|relative| destination.build.join(relative))
-            .collect();
-        if targets.iter().any(|target| target.exists()) {
-            summary.present += 1;
-            continue;
-        }
-        if refers_to_source(&paths, &needles) {
-            summary.path_dependent += 1;
-            continue;
-        }
-        let unit = summary.units;
-        summary.units += 1;
-        summary.local_units += usize::from(local);
-        summary.planned_bytes += paths.iter().map(|path| clone::tree_len(path)).sum::<u64>();
-        actions.extend(
-            paths
-                .into_iter()
-                .zip(targets)
-                .map(|(source, destination)| Action {
-                    source,
-                    destination,
-                    unit,
-                    name: key.name.clone(),
-                }),
+        let unit_needles = if local { &local_needles } else { &needles };
+        add_unit(
+            &mut plan,
+            summary,
+            (source, destination),
+            key.name,
+            paths,
+            unit_needles,
+            local,
         );
     }
     // Fingerprints go last so a unit only looks complete once its outputs exist.
-    actions.sort_by_key(|action| {
+    plan.actions.sort_by_key(|action| {
         action
             .destination
             .components()
             .any(|part| part.as_os_str() == ".fingerprint")
     });
-    Ok(actions)
+    Ok(plan)
+}
+
+/// The paths of a unit in the destination.
+fn counterparts(source: &BuildDirs, destination: &BuildDirs, paths: &[PathBuf]) -> Vec<PathBuf> {
+    paths
+        .iter()
+        .filter_map(|path| path.strip_prefix(&source.build).ok())
+        .map(|relative| destination.build.join(relative))
+        .collect()
+}
+
+fn present_in(source: &BuildDirs, destination: &BuildDirs, paths: &[PathBuf]) -> bool {
+    counterparts(source, destination, paths)
+        .iter()
+        .any(|target| target.exists())
+}
+
+/// Adds the paths of one unit to the plan unless the destination has the unit already or its
+/// output refers to the source directory.
+fn add_unit(
+    plan: &mut Plan,
+    summary: &mut Summary,
+    (source, destination): (&BuildDirs, &BuildDirs),
+    name: String,
+    paths: Vec<PathBuf>,
+    needles: &[Vec<u8>],
+    local: bool,
+) {
+    let targets = counterparts(source, destination, &paths);
+    if targets.iter().any(|target| target.exists()) {
+        summary.present += 1;
+        return;
+    }
+    if refers_to_source(&paths, needles) {
+        summary.path_dependent += 1;
+        return;
+    }
+    let unit = summary.units;
+    summary.units += 1;
+    summary.local_units += usize::from(local);
+    summary.planned_bytes += paths.iter().map(|path| clone::tree_len(path)).sum::<u64>();
+    plan.actions.extend(
+        paths
+            .into_iter()
+            .zip(targets)
+            .map(|(source, destination)| Action {
+                source,
+                destination,
+                unit,
+                name: name.clone(),
+            }),
+    );
 }
 
 /// Whether a unit is built from sources that may differ between worktrees. Cargo checks the
@@ -557,7 +716,8 @@ mod tests {
     use std::fs;
     use std::path::Path;
 
-    use super::{Summary, execute, matching_worktree, plan};
+    use super::portable::{Checker, SourceTree};
+    use super::{execute, matching_worktree, Action, Summary};
     use crate::cargo_dirs::BuildDirs;
     use crate::worktree::Worktree;
 
@@ -568,6 +728,29 @@ mod tests {
         let path = root.join(relative);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, vec![1u8; bytes]).unwrap();
+    }
+
+    /// Plans the clone of `source` the way a run does, with the source as its own worktree.
+    fn plan(
+        source: &BuildDirs,
+        destination: &BuildDirs,
+        workspace: bool,
+        summary: &mut Summary,
+    ) -> Result<Vec<Action>, crate::error::Error> {
+        let packages = std::collections::BTreeMap::new();
+        let tree = SourceTree {
+            roots: vec![source.build.clone()],
+            builds: vec![source.build.clone()],
+            packages: &packages,
+        };
+        super::plan(
+            source,
+            destination,
+            workspace.then_some(&tree),
+            &mut Checker::default(),
+            summary,
+        )
+        .map(|plan| plan.actions)
     }
 
     fn dirs(root: &Path, packages: &[&str]) -> BuildDirs {
@@ -628,31 +811,21 @@ mod tests {
         assert_eq!(summary.units, 2);
         assert_eq!(summary.local_packages.len(), 1);
         assert!(summary.local_packages.contains("my-app"));
-        assert!(
-            destination
-                .join(format!("debug/build/serde/{HASH}/out/libserde.rlib"))
-                .is_file()
-        );
-        assert!(
-            destination
-                .join(format!("debug/deps/libsyn-{HASH}.rlib"))
-                .is_file()
-        );
-        assert!(
-            destination
-                .join(format!("debug/.fingerprint/syn-{HASH}/lib-syn"))
-                .is_file()
-        );
-        assert!(
-            !destination
-                .join(format!("debug/build/my-app/{HASH}"))
-                .exists()
-        );
-        assert!(
-            !destination
-                .join(format!("debug/deps/libmy_app-{OTHER_HASH}.rlib"))
-                .exists()
-        );
+        assert!(destination
+            .join(format!("debug/build/serde/{HASH}/out/libserde.rlib"))
+            .is_file());
+        assert!(destination
+            .join(format!("debug/deps/libsyn-{HASH}.rlib"))
+            .is_file());
+        assert!(destination
+            .join(format!("debug/.fingerprint/syn-{HASH}/lib-syn"))
+            .is_file());
+        assert!(!destination
+            .join(format!("debug/build/my-app/{HASH}"))
+            .exists());
+        assert!(!destination
+            .join(format!("debug/deps/libmy_app-{OTHER_HASH}.rlib"))
+            .exists());
         assert!(!destination.join("debug/my-app").exists());
         assert!(!destination.join("debug/incremental").exists());
         assert_eq!(summary.stats.total(), 4_000 + 100 + 3_000);
@@ -694,16 +867,12 @@ mod tests {
         assert_eq!(summary.units, 1);
         assert_eq!(summary.path_dependent, 1);
         assert_eq!(summary.source_units, 2);
-        assert!(
-            destination
-                .join(format!("debug/build/plain/{HASH}"))
-                .is_dir()
-        );
-        assert!(
-            !destination
-                .join(format!("debug/build/cmake-lib/{HASH}"))
-                .exists()
-        );
+        assert!(destination
+            .join(format!("debug/build/plain/{HASH}"))
+            .is_dir());
+        assert!(!destination
+            .join(format!("debug/build/cmake-lib/{HASH}"))
+            .exists());
     }
 
     #[test]
@@ -777,21 +946,15 @@ mod tests {
 
         assert_eq!(summary.units, 1);
         assert_eq!(summary.present, 1);
-        assert!(
-            destination
-                .join(format!("debug/build/serde/{HASH}/out/local"))
-                .is_file()
-        );
-        assert!(
-            !destination
-                .join(format!("debug/build/serde/{HASH}/out/a"))
-                .exists()
-        );
-        assert!(
-            destination
-                .join(format!("debug/build/rand/{HASH}/out/b"))
-                .is_file()
-        );
+        assert!(destination
+            .join(format!("debug/build/serde/{HASH}/out/local"))
+            .is_file());
+        assert!(!destination
+            .join(format!("debug/build/serde/{HASH}/out/a"))
+            .exists());
+        assert!(destination
+            .join(format!("debug/build/rand/{HASH}/out/b"))
+            .is_file());
     }
 
     #[test]
@@ -891,16 +1054,12 @@ mod tests {
 
         assert_eq!(summary.units, 1);
         assert!(summary.local_packages.contains("helper"));
-        assert!(
-            destination
-                .join(format!("debug/build/serde/{OTHER_HASH}"))
-                .is_dir()
-        );
-        assert!(
-            !destination
-                .join(format!("debug/build/helper/{HASH}"))
-                .exists()
-        );
+        assert!(destination
+            .join(format!("debug/build/serde/{OTHER_HASH}"))
+            .is_dir());
+        assert!(!destination
+            .join(format!("debug/build/helper/{HASH}"))
+            .exists());
     }
 
     #[test]
@@ -1089,21 +1248,15 @@ mod tests {
 
         execute(&[], &destination, &mut Summary::default());
 
-        assert!(
-            !destination
-                .join(format!("debug/build/clap/{HASH}.descale-partial"))
-                .exists()
-        );
-        assert!(
-            !destination
-                .join("debug/deps/libx-0123456789abcdef.rlib.descale-partial")
-                .exists()
-        );
-        assert!(
-            destination
-                .join(format!("debug/build/clap/{OTHER_HASH}/out/keep"))
-                .is_file()
-        );
+        assert!(!destination
+            .join(format!("debug/build/clap/{HASH}.descale-partial"))
+            .exists());
+        assert!(!destination
+            .join("debug/deps/libx-0123456789abcdef.rlib.descale-partial")
+            .exists());
+        assert!(destination
+            .join(format!("debug/build/clap/{OTHER_HASH}/out/keep"))
+            .is_file());
     }
 
     #[test]
@@ -1135,10 +1288,8 @@ mod tests {
         assert_eq!(summary.units, 2);
         assert_eq!(summary.local_units, 1);
         assert!(summary.local_packages.is_empty());
-        assert!(
-            destination
-                .join(format!("debug/build/my-app/{HASH}"))
-                .is_dir()
-        );
+        assert!(destination
+            .join(format!("debug/build/my-app/{HASH}"))
+            .is_dir());
     }
 }

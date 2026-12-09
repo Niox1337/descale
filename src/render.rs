@@ -331,7 +331,9 @@ pub fn seed_json(summary: &Summary) -> String {
         "copied_bytes": summary.stats.copied_bytes,
         "already_present": summary.present,
         "left_out_local_packages": summary.local_packages,
+        "left_out_workspace_packages": summary.pinned,
         "workspace_reused": summary.workspace,
+        "workspace_note": summary.workspace_note,
         "workspace_units": summary.local_units,
         "dated_files": summary.dated_files,
         "touched_files": summary.touched_files,
@@ -419,9 +421,30 @@ pub fn seed_summary(summary: &Summary, home: Option<&Path>, color: bool) -> Stri
     if summary.workspace && summary.local_units > 0 {
         let _ = writeln!(
             out,
-            "  Reused {} of them from the packages of the worktree. {} identical source files got the modification time of the source worktree, {} changed or new ones were touched, so Cargo rebuilds exactly what changed",
+            "  {} of them are builds of the packages of this worktree. Files identical to the source worktree's ({}) got its modification time and the others ({}) were touched, so Cargo rebuilds only what changed.",
             summary.local_units, summary.dated_files, summary.touched_files
         );
+    }
+    if let Some(note) = &summary.workspace_note {
+        let _ = writeln!(
+            out,
+            "  Left out the builds of the packages of this worktree, {note}."
+        );
+    }
+    if !summary.pinned.is_empty() {
+        let count = summary.pinned.len();
+        let _ = writeln!(
+            out,
+            "  Left out {count} package{} of this worktree that would use the files of the source worktree, Cargo recompiles {}",
+            if count == 1 { "" } else { "s" },
+            if count == 1 { "it" } else { "them" },
+        );
+        for (name, reason) in summary.pinned.iter().take(3) {
+            let _ = writeln!(out, "    {name}, {reason}");
+        }
+        if count > 3 {
+            let _ = writeln!(out, "    and {} more", count - 3);
+        }
     }
     if !summary.local_packages.is_empty() {
         let count = summary.local_packages.len();
