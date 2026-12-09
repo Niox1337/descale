@@ -56,23 +56,45 @@ fn kit(root: &Path) {
 
 const KIT_LINE: &str = "kit = { path = \"../kit\", features = [\"full\"] } # trimmed by descale\n";
 
+/// `lean` turns on its optional dependency `spare` by default without using it.
+fn lean(root: &Path) {
+    local_crate(root, "spare", "", "pub fn value() -> u32 { 4 }\n");
+    local_crate(
+        root,
+        "lean",
+        "\n[features]\ndefault = [\"spare\"]\n\n[dependencies]\nspare = { path = \"../spare\", optional = true }\n",
+        "pub fn value() -> u32 { 5 }\n",
+    );
+}
+
 #[test]
 fn proposes_and_applies_a_smaller_feature_set() {
     let temp = tempfile::tempdir().unwrap();
     kit(temp.path());
-    let repo = repo(temp.path(), &format!("# local toolkit\n{KIT_LINE}"), "pub fn answer() -> u32 { kit::alpha::value() }\n");
+    lean(temp.path());
+    let repo = repo(
+        temp.path(),
+        &format!("# local toolkit\n{KIT_LINE}lean = {{ path = \"../lean\" }}\n"),
+        "pub fn answer() -> u32 { kit::alpha::value() + lean::value() }\n",
+    );
     let manifest = repo.join("Cargo.toml");
     let original = fs::read_to_string(&manifest).unwrap();
 
     let dry = descale(&repo, &["trim"]);
     assert!(dry.status.success());
     let text = String::from_utf8(dry.stdout).unwrap();
-    assert!(text.starts_with("1 dependency enables features nothing seems to use, trimming it would drop 1 crate"), "{text}");
+    assert!(
+        text.starts_with("2 dependencies enable features nothing seems to use, trimming them would stop compiling 2 crates on "),
+        "{text}"
+    );
     assert!(text.contains("Cargo.toml:8 [dependencies]"), "{text}");
     assert!(text.contains("proposed   kit = { path = \"../kit\", features = [\"alpha\"] } # trimmed by descale"), "{text}");
     assert!(text.contains("removes    beta, gamma (replaces full)"), "{text}");
     assert!(text.contains("drops      1 crate: extra 0.1.0"), "{text}");
     assert!(text.contains("confidence high"), "{text}");
+    assert!(text.contains("proposed   lean = { path = \"../lean\", default-features = false }"), "{text}");
+    assert!(text.contains("removes    spare (replaces default)"), "{text}");
+    assert!(text.contains("drops      1 crate: spare 0.1.0"), "{text}");
     assert_eq!(fs::read_to_string(&manifest).unwrap(), original, "a dry run writes nothing");
 
     let strict = descale(&repo, &["trim", "--json", "--strict"]);
@@ -95,37 +117,53 @@ fn proposes_and_applies_a_smaller_feature_set() {
     let text = String::from_utf8_lossy(&fixed.stdout);
     assert!(fixed.status.success(), "{text}{}", String::from_utf8_lossy(&fixed.stderr));
     assert!(text.contains("applied"), "{text}");
-    assert!(text.contains("Cargo.toml | 2 +-"), "{text}");
-    let expected = original.replace("features = [\"full\"]", "features = [\"alpha\"]");
+    assert!(text.contains("Trimmed 2 of 2 dependencies"), "{text}");
+    assert!(text.contains("removed    spare\n"), "{text}");
+    assert!(text.contains("Cargo.toml | 4 ++--"), "{text}");
+    let expected = original
+        .replace("features = [\"full\"]", "features = [\"alpha\"]")
+        .replace("lean = { path = \"../lean\" }", "lean = { path = \"../lean\", default-features = false }");
     assert_eq!(fs::read_to_string(&manifest).unwrap(), expected);
     run("cargo", &repo, &["check", "--offline", "-q"]);
 
     let again = descale(&repo, &["trim"]);
-    assert!(String::from_utf8_lossy(&again.stdout).contains("No dependency enables features that look unused"));
+    assert!(String::from_utf8_lossy(&again.stdout).contains("No unused feature pulls in a crate"));
 }
 
 #[test]
 fn rolls_back_a_proposal_that_breaks_the_build() {
     let temp = tempfile::tempdir().unwrap();
-    local_crate(
-        temp.path(),
-        "hidden",
-        "\n[features]\nfull = [\"one\", \"internal\"]\none = []\ninternal = []\n",
-        "#[cfg(feature = \"one\")]\npub mod one {\n    pub fn f() -> u32 { 1 }\n}\n\n\
-         #[cfg(feature = \"internal\")]\n#[allow(dead_code)]\nfn helper() {}\n",
-    );
+    local_crate(temp.path(), "extra", "", "pub fn value() -> u32 { 3 }\n");
+    let hidden_lib = "#[cfg(feature = \"one\")]\npub mod one {\n    pub fn f() -> u32 { 1 }\n}\n\n\
+                      #[cfg(feature = \"internal\")]\n#[allow(dead_code)]\nfn helper() {}\n";
+    local_crate(temp.path(), "hidden", "\n[features]\nfull = [\"one\", \"internal\"]\none = []\ninternal = []\n", hidden_lib);
     // The macro builds the path `hidden::one::f` from a fragment, which the analysis cannot see.
     let lib = "macro_rules! call {\n    ($module:ident) => { hidden::$module::f() };\n}\n\npub fn answer() -> u32 { call!(one) }\n";
     let repo = repo(temp.path(), "hidden = { path = \"../hidden\", features = [\"full\"] }\n", lib);
+    // `one` now pulls in `extra`, which the committed Cargo.lock does not know yet.
+    local_crate(
+        temp.path(),
+        "hidden",
+        "\n[features]\nfull = [\"one\", \"internal\"]\none = [\"dep:extra\"]\ninternal = []\n\n\
+         [dependencies]\nextra = { path = \"../extra\", optional = true }\n",
+        hidden_lib,
+    );
     let manifest = fs::read(repo.join("Cargo.toml")).unwrap();
     let lock = fs::read(repo.join("Cargo.lock")).unwrap();
 
     let dry = descale(&repo, &["trim"]);
     let text = String::from_utf8_lossy(&dry.stdout);
     assert!(text.contains("features = [\"internal\"]"), "{text}");
-    assert!(text.contains("internal (it only changes internal code), effect cannot be determined"), "{text}");
+    assert!(text.contains("keeps      internal (it only changes internal code)"), "{text}");
+    assert!(text.contains("confidence medium, the code names one without the crate path"), "{text}");
+    assert_eq!(fs::read(repo.join("Cargo.lock")).unwrap(), lock, "a dry run leaves even a stale lock file alone");
 
-    let fixed = descale(&repo, &["trim", "--fix", "--json"]);
+    let held = descale(&repo, &["trim", "--fix"]);
+    let text = String::from_utf8_lossy(&held.stdout);
+    assert!(text.contains("Not applied, medium confidence: hidden"), "{text}");
+    assert_eq!(fs::read(repo.join("Cargo.toml")).unwrap(), manifest);
+
+    let fixed = descale(&repo, &["trim", "--fix", "--apply-medium", "--json"]);
     assert!(fixed.status.success(), "{}", String::from_utf8_lossy(&fixed.stderr));
     let json: serde_json::Value = serde_json::from_slice(&fixed.stdout).unwrap();
     let outcome = &json["fix"]["outcomes"][0];
@@ -133,5 +171,5 @@ fn rolls_back_a_proposal_that_breaks_the_build() {
     assert!(outcome["error"].as_str().unwrap().contains("cargo check"), "{outcome}");
     assert_eq!(json["fix"]["changed_files"], serde_json::json!([]));
     assert_eq!(fs::read(repo.join("Cargo.toml")).unwrap(), manifest);
-    assert_eq!(fs::read(repo.join("Cargo.lock")).unwrap(), lock);
+    assert_eq!(fs::read(repo.join("Cargo.lock")).unwrap(), lock, "the stale lock file is restored byte for byte");
 }
