@@ -335,7 +335,7 @@ fn split_section(out: &mut String, analysis: &Analysis, top: usize, styles: &Sty
             .map(|split| graph.packages[split.package].name.as_str())
             .collect();
         let line = format!(
-            "{} built twice with the same features, for build scripts and for the target ({} in both builds): {}",
+            "{} built more than once with the same features, for build scripts and for the target or with different flags ({} in all builds, `descale cache why` names the cause): {}",
             plural(twice.len(), "crate", "crates"),
             format_bytes(bytes),
             names.join(", ")
