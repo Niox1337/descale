@@ -4,6 +4,7 @@
 //! incremental compilation data nobody touched for a while, compiled third party crates whose
 //! version no worktree resolves to any more, and build directories of removed worktrees.
 //! The Cargo locks of a profile directory are held while anything inside it is removed.
+//! Whenever the files on disk do not prove that data is unused, the data is kept.
 
 mod incremental;
 pub(crate) mod lock;
@@ -11,7 +12,8 @@ mod output;
 mod remove;
 mod versions;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::fs;
 use std::io::{self, BufRead as _, IsTerminal as _, Write as _};
 use std::path::{Component, Path, PathBuf};
 use std::thread;
@@ -34,12 +36,15 @@ const METADATA_PARALLELISM: usize = 8;
 
 const SECONDS_PER_DAY: u64 = 86_400;
 
+/// Directory levels below a build directory searched for symlinked profile directories.
+const PROFILE_DEPTH: usize = 3;
+
 /// Options of `descale cache sweep`.
 #[derive(Debug, Clone, Copy)]
 pub struct Options {
     pub dry_run: bool,
     pub yes: bool,
-    /// Incremental data whose newest file is older than this many days is stale.
+    /// Data whose newest file is older than this many days is stale.
     pub max_age: u64,
     /// Also remove leftover build directories with [`Certainty::SourcesGone`].
     pub include_unmatched: bool,
@@ -59,13 +64,18 @@ impl Category {
 #[derive(Debug, Clone)]
 pub enum Detail {
     /// A crate directory of incremental data whose newest file is `days` old.
-    Stale { krate: String, days: u64 },
+    Stale { krate: String, days: u64, profile: String },
     /// A session directory with a newer finalized session next to it.
-    Superseded { krate: String },
+    Superseded { krate: String, profile: String },
     /// A compiled unit of a package version that no worktree uses.
     Obsolete { krate: String, version: String, profile: String },
     /// The build directory of a worktree that no longer exists.
-    Leftover { source: PathBuf, certainty: Certainty },
+    Leftover {
+        source: PathBuf,
+        certainty: Certainty,
+        /// Something in it changed within the maximum age, so it is kept.
+        recent: bool,
+    },
 }
 
 /// Something the sweep removes or would remove.
@@ -79,11 +89,15 @@ pub struct Item {
     pub trailing: Vec<PathBuf>,
     /// Lock files of rustc sessions held while removing.
     pub session_locks: Vec<PathBuf>,
-    /// Allocated bytes, without blocks that data which stays also uses.
+    /// Allocated bytes, without blocks that data staying in the build directories uses.
     pub bytes: u64,
+    /// The file system reports blocks of the item as shared with some other file.
+    pub shares_blocks: bool,
     /// Removed by a run that is not a dry run.
     pub selected: bool,
     pub removed: bool,
+    /// Bytes of the item that were still on disk when it was removed.
+    pub freed: u64,
     pub error: Option<String>,
     /// Worktree whose build directory holds the item.
     pub worktree: Option<PathBuf>,
@@ -91,6 +105,8 @@ pub struct Item {
     pub root: PathBuf,
     /// Profile directories whose Cargo locks are held while removing.
     pub profiles: Vec<PathBuf>,
+    /// For items chosen by age, the time their newest file must stay older than.
+    pub cutoff: Option<SystemTime>,
 }
 
 /// Everything a sweep found and did.
@@ -99,7 +115,8 @@ pub struct Sweep {
     pub dry_run: bool,
     pub max_age: u64,
     pub include_unmatched: bool,
-    pub worktrees: usize,
+    /// Worktrees whose build directories were swept.
+    pub worktrees: Vec<PathBuf>,
     pub items: Vec<Item>,
     /// Why obsolete dependency builds were not looked for at all.
     pub obsolete_disabled: Vec<String>,
@@ -111,6 +128,8 @@ pub struct Sweep {
     pub locked: Vec<(PathBuf, String)>,
     pub skipped: Vec<Skipped>,
     pub unreadable: u64,
+    /// Blocks shared through copy-on-write were seen, so less space may be freed than listed.
+    pub sharing_seen: bool,
     /// The answer to the confirmation question, absent when no question was asked.
     pub confirmed: Option<bool>,
 }
@@ -126,6 +145,20 @@ impl Sweep {
 
     pub fn removed(&self) -> impl Iterator<Item = &Item> {
         self.items.iter().filter(|item| item.removed)
+    }
+
+    /// The outcome for `--strict`: findings remain while something stale is still on disk.
+    fn outcome(&self) -> Outcome {
+        let remaining = if self.dry_run {
+            !self.items.is_empty()
+        } else {
+            self.items.iter().any(|item| !item.removed)
+        };
+        if remaining {
+            Outcome::Findings
+        } else {
+            Outcome::Clean
+        }
     }
 }
 
@@ -146,7 +179,7 @@ pub fn run(ctx: &Context, options: &Options) -> Result<Outcome, Error> {
             if ctx.json {
                 eprint!("{}", output::plan_text(&sweep, home.as_deref(), false));
             }
-            let answer = confirm(count, sweep.selected_bytes())?;
+            let answer = confirm(&sweep)?;
             sweep.confirmed = Some(answer);
             answer
         };
@@ -161,15 +194,11 @@ pub fn run(ctx: &Context, options: &Options) -> Result<Outcome, Error> {
         output::final_text(&sweep, home.as_deref(), true)
     };
     crate::ui::print(&text)?;
-    Ok(if sweep.items.is_empty() {
-        Outcome::Clean
-    } else {
-        Outcome::Findings
-    })
+    Ok(sweep.outcome())
 }
 
-/// Asks on the terminal whether to remove `count` items.
-fn confirm(count: usize, bytes: u64) -> Result<bool, Error> {
+/// Asks on the terminal whether to remove the selected items.
+fn confirm(sweep: &Sweep) -> Result<bool, Error> {
     let stdin = io::stdin();
     if !stdin.is_terminal() {
         return Err(Error::Sweep(
@@ -177,8 +206,7 @@ fn confirm(count: usize, bytes: u64) -> Result<bool, Error> {
                 .to_owned(),
         ));
     }
-    let noun = if count == 1 { "item" } else { "items" };
-    eprint!("Remove {count} {noun} ({})? [y/N] ", crate::ui::format_bytes(bytes));
+    eprint!("Remove {}? [y/N] ", output::selection_summary(sweep));
     let _ = io::stderr().flush();
     let mut answer = String::new();
     stdin.lock().read_line(&mut answer).map_err(|source| Error::Io {
@@ -197,10 +225,12 @@ struct Live<'a> {
 
 /// A build directory to sweep.
 struct Scanned {
-    /// The directory that is walked. Every planned path starts with it.
+    /// The canonical directory. Every planned path starts with it.
     path: PathBuf,
-    canonical: PathBuf,
     worktree: PathBuf,
+    /// Target directories of the worktrees that use this directory as their separate build
+    /// directory. The dep-info files next to their final artifacts describe what was built here.
+    targets: Vec<PathBuf>,
 }
 
 /// Finds everything to remove without removing anything.
@@ -227,59 +257,79 @@ fn plan(dir: &Path, options: &Options) -> Result<Sweep, Error> {
     let mut configured = Vec::new();
     let mut scanned: Vec<Scanned> = Vec::new();
     for entry in &live {
+        let path = &entry.worktree.path;
+        if let Err(reason) = &entry.dirs {
+            sweep.skipped.push(Skipped {
+                path: path.clone(),
+                reason: reason.clone(),
+            });
+            if !path.join("Cargo.toml").exists() && !layout::looks_like_build_dir(&path.join("target")) {
+                // A worktree without a manifest and without a build directory builds nothing.
+                continue;
+            }
+        }
         if let Err(reason) = &entry.packages {
             sweep.obsolete_disabled.push(format!(
                 "the dependency graph of {} cannot be read: {reason}",
-                entry.worktree.path.display()
+                path.display()
             ));
         }
-        match &entry.dirs {
-            Ok(dirs) => {
-                configured.push(dirs.build.clone());
-                configured.push(dirs.target.clone());
-                for path in [&dirs.build, &dirs.target] {
-                    if let Ok(canonical) = path.canonicalize() {
-                        scanned.push(Scanned {
-                            path: canonical.clone(),
-                            canonical,
-                            worktree: entry.worktree.path.clone(),
-                        });
-                    }
-                }
-            }
-            Err(reason) => sweep.skipped.push(Skipped {
-                path: entry.worktree.path.clone(),
-                reason: reason.clone(),
-            }),
+        let Ok(dirs) = &entry.dirs else {
+            continue;
+        };
+        sweep.worktrees.push(path.clone());
+        configured.push(dirs.build.clone());
+        configured.push(dirs.target.clone());
+        let target = dirs.target.canonicalize().ok();
+        if let Ok(build) = dirs.build.canonicalize() {
+            let separate = target.iter().filter(|target| **target != build).cloned().collect();
+            scanned.push(Scanned {
+                path: build,
+                worktree: path.clone(),
+                targets: separate,
+            });
+        }
+        if let Some(target) = target {
+            scanned.push(Scanned {
+                path: target,
+                worktree: path.clone(),
+                targets: Vec::new(),
+            });
         }
     }
-    sweep.worktrees = live.iter().filter(|entry| entry.dirs.is_ok()).count();
 
     // A directory inside another scanned directory is swept as part of the outer one.
-    scanned.sort_by_key(|dir| dir.canonical.components().count());
+    scanned.sort_by_key(|dir| dir.path.components().count());
     let mut distinct: Vec<Scanned> = Vec::new();
     for dir in scanned {
-        if !distinct.iter().any(|kept| dir.canonical.starts_with(&kept.canonical)) {
-            distinct.push(dir);
+        match distinct.iter_mut().find(|kept| dir.path.starts_with(&kept.path)) {
+            Some(kept) => kept.targets.extend(dir.targets),
+            None => distinct.push(dir),
         }
     }
 
     let graph = sweep
         .obsolete_disabled
         .is_empty()
-        .then(|| Graph::new(&worktrees, &live, &configured));
+        .then(|| Graph::new(&live, &configured));
     let cutoff = SystemTime::now().checked_sub(Duration::from_secs(
         options.max_age.saturating_mul(SECONDS_PER_DAY),
     ));
     let mut walker = Walker::new();
     let mut swept = Vec::new();
     for dir in distinct {
-        if !layout::looks_like_build_dir(&dir.canonical) {
+        if !layout::looks_like_build_dir(&dir.path) {
             sweep.skipped.push(Skipped {
                 path: dir.path.clone(),
                 reason: "not recognizably a Cargo build directory".to_owned(),
             });
             continue;
+        }
+        for link in symlinked_profiles(&dir.path, 0) {
+            sweep.skipped.push(Skipped {
+                path: link,
+                reason: "a symlinked profile directory, symlinks are never followed".to_owned(),
+            });
         }
         plan_directory(&dir, graph.as_ref(), cutoff, &mut walker, &mut sweep);
         swept.push(dir);
@@ -296,59 +346,119 @@ fn plan(dir: &Path, options: &Options) -> Result<Sweep, Error> {
         let Some(root) = orphan.path.parent().and_then(|parent| parent.canonicalize().ok()) else {
             continue;
         };
+        let recent = !older_than(&orphan.path, cutoff);
+        let allowed = orphan.certainty == Certainty::Removed || options.include_unmatched;
         sweep.items.push(Item {
             category: Category::Leftover,
-            selected: orphan.certainty == Certainty::Removed || options.include_unmatched,
+            selected: allowed && !recent,
             detail: Detail::Leftover {
                 source: orphan.source,
                 certainty: orphan.certainty,
+                recent,
             },
             paths: vec![orphan.path],
             trailing: Vec::new(),
             session_locks: Vec::new(),
             bytes: orphan.bytes,
+            shares_blocks: false,
             removed: false,
+            freed: 0,
             error: None,
             worktree: None,
             root,
             profiles,
+            cutoff,
         });
     }
     sweep.unreadable = walker.unreadable();
+    sweep.sharing_seen = walker.shared_repeats() > 0 || sweep.items.iter().any(|item| item.shares_blocks);
     Ok(sweep)
+}
+
+/// Whether the newest file below `path` is older than `cutoff`. Without a cutoff nothing is.
+fn older_than(path: &Path, cutoff: Option<SystemTime>) -> bool {
+    match (incremental::newest_modification(path), cutoff) {
+        (Some(newest), Some(cutoff)) => newest < cutoff,
+        _ => false,
+    }
+}
+
+/// Symlinks below `dir` that lead to profile directories, which are never swept.
+fn symlinked_profiles(dir: &Path, depth: usize) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let Ok(entries) = fs::read_dir(dir) else {
+        return found;
+    };
+    let mut children: Vec<(PathBuf, fs::FileType)> = entries
+        .filter_map(Result::ok)
+        .filter_map(|entry| Some((entry.path(), entry.file_type().ok()?)))
+        .collect();
+    children.sort_by(|a, b| a.0.cmp(&b.0));
+    for (path, kind) in children {
+        if kind.is_symlink() && layout::is_profile_dir(&path) {
+            found.push(path);
+        } else if kind.is_dir() && !layout::is_profile_dir(&path) && depth + 1 < PROFILE_DEPTH {
+            found.extend(symlinked_profiles(&path, depth + 1));
+        }
+    }
+    found
 }
 
 /// The resolved dependency graphs of all worktrees together.
 struct Graph {
+    /// (name, version) of every package that a graph or a `Cargo.lock` lists.
     live: BTreeSet<(String, String)>,
+    /// Every package name that a graph or a `Cargo.lock` lists.
+    names: BTreeSet<String>,
     workspace: BTreeSet<String>,
-    /// Canonical worktree directories, including those of removed worktrees.
-    worktrees: Vec<PathBuf>,
-    /// Canonical directories whose files belong to this repository: worktrees, path
-    /// dependencies and the configured build directories.
-    known_roots: Vec<PathBuf>,
+    /// Names of path packages, workspace members included.
+    local: BTreeSet<String>,
+    /// Canonical directories of path packages and workspace roots. A local source file
+    /// belongs to the repository when the nearest directory above it with a `Cargo.toml` is
+    /// one of them.
+    package_roots: BTreeSet<PathBuf>,
+    /// Canonical build and target directories of the worktrees, which hold generated sources.
+    configured: Vec<PathBuf>,
 }
 
 impl Graph {
-    fn new(worktrees: &[Worktree], live: &[Live<'_>], configured: &[PathBuf]) -> Self {
-        let worktrees: Vec<PathBuf> = worktrees.iter().map(|w| lenient_canonical(&w.path)).collect();
+    fn new(live: &[Live<'_>], configured: &[PathBuf]) -> Self {
         let mut graph = Graph {
             live: BTreeSet::new(),
+            names: BTreeSet::new(),
             workspace: BTreeSet::new(),
-            known_roots: worktrees.clone(),
-            worktrees,
+            local: BTreeSet::new(),
+            package_roots: BTreeSet::new(),
+            configured: configured.iter().map(|dir| lenient_canonical(dir)).collect(),
         };
-        graph
-            .known_roots
-            .extend(configured.iter().map(|dir| lenient_canonical(dir)));
         for packages in live.iter().filter_map(|entry| entry.packages.as_ref().ok()) {
             graph.live.extend(packages.live.iter().cloned());
+            graph.names.extend(packages.names.iter().cloned());
             graph.workspace.extend(packages.workspace.iter().cloned());
+            graph.local.extend(packages.local.iter().cloned());
+            graph.package_roots.insert(lenient_canonical(&packages.workspace_root));
             graph
-                .known_roots
+                .package_roots
                 .extend(packages.local_roots.iter().map(|dir| lenient_canonical(dir)));
         }
         graph
+    }
+
+    /// Whether a canonical local source file belongs to a package of the worktrees, judged by
+    /// the nearest directory above it that holds a `Cargo.toml`. `manifests` caches lookups.
+    fn owns(&self, source: &Path, manifests: &mut HashMap<PathBuf, bool>) -> bool {
+        if self.configured.iter().any(|dir| source.starts_with(dir)) {
+            return true;
+        }
+        for dir in source.ancestors().skip(1) {
+            let has_manifest = *manifests
+                .entry(dir.to_path_buf())
+                .or_insert_with(|| dir.join("Cargo.toml").is_file());
+            if has_manifest {
+                return self.package_roots.contains(dir);
+            }
+        }
+        false
     }
 }
 
@@ -377,12 +487,15 @@ fn plan_directory(
         trailing: Vec::new(),
         session_locks: Vec::new(),
         bytes: 0,
+        shares_blocks: false,
         selected: true,
         removed: false,
+        freed: 0,
         error: None,
         worktree: Some(dir.worktree.clone()),
-        root: dir.canonical.clone(),
+        root: dir.path.clone(),
         profiles: vec![profile.to_path_buf()],
+        cutoff: None,
     };
 
     let now = SystemTime::now();
@@ -393,6 +506,7 @@ fn plan_directory(
         if !free_profiles.contains(profile) {
             continue;
         }
+        let profile_name = relative_profile(&dir.path, profile);
         for finding in incremental::inspect(incremental_dir, cutoff) {
             match finding {
                 Finding::Stale {
@@ -404,14 +518,19 @@ fn plan_directory(
                     let detail = Detail::Stale {
                         krate: crate_name(&crate_dir),
                         days: age.as_secs() / SECONDS_PER_DAY,
+                        profile: profile_name.clone(),
                     };
                     let mut entry = item(Category::Incremental, detail, vec![crate_dir], profile);
                     entry.session_locks = locks;
+                    entry.cutoff = cutoff;
                     sweep.items.push(entry);
                 }
                 Finding::Superseded { dir: session, lock } => {
                     let krate = session.parent().map(crate_name).unwrap_or_default();
-                    let detail = Detail::Superseded { krate };
+                    let detail = Detail::Superseded {
+                        krate,
+                        profile: profile_name.clone(),
+                    };
                     let mut entry = item(Category::Incremental, detail, vec![session], profile);
                     entry.session_locks = vec![lock.clone()];
                     entry.trailing = vec![lock];
@@ -437,18 +556,21 @@ fn plan_directory(
     if profiles.is_empty() {
         return;
     }
-    if let Err(reason) = ownership(dir, graph, profiles.values().flat_map(BTreeMap::values)) {
-        sweep.obsolete_skipped.push((dir.canonical.clone(), reason));
+    let versions: BTreeMap<String, BTreeMap<UnitKey, String>> = profiles
+        .iter()
+        .map(|(profile, units)| (profile.clone(), versions::profile_versions(units)))
+        .collect();
+    if let Err(reason) = ownership(dir, graph, &profiles, &versions) {
+        sweep.obsolete_skipped.push((dir.path.clone(), reason));
         return;
     }
     for (profile, units) in &profiles {
-        let versions = versions::profile_versions(units);
         for key in units.keys() {
             let name = key.name.replace('-', "_");
             if graph.workspace.contains(&name) {
                 continue;
             }
-            let Some(version) = versions.get(key) else {
+            let Some(version) = versions.get(profile).and_then(|found| found.get(key)) else {
                 sweep.unknown_versions += 1;
                 continue;
             };
@@ -456,8 +578,7 @@ fn plan_directory(
                 continue;
             }
             let mut paths = classification.units.get(key).cloned().unwrap_or_default();
-            // The fingerprint goes first, so an interrupted removal leaves a unit Cargo rebuilds.
-            paths.sort_by_key(|path| !path.components().any(|part| part.as_os_str() == ".fingerprint"));
+            paths.sort_by_key(|path| removal_rank(path));
             let detail = Detail::Obsolete {
                 krate: key.name.clone(),
                 version: version.clone(),
@@ -469,31 +590,68 @@ fn plan_directory(
     }
 }
 
+/// Removal order of the paths of a legacy unit. The fingerprint goes first, so an interrupted
+/// removal leaves a unit Cargo rebuilds, and dep-info files go last, so the unit keeps its
+/// version and a later sweep can finish the removal.
+fn removal_rank(path: &Path) -> u8 {
+    if path.components().any(|part| part.as_os_str() == ".fingerprint") {
+        0
+    } else if path.extension().is_some_and(|ext| ext == "d") {
+        2
+    } else {
+        1
+    }
+}
+
 /// Checks that a build directory only holds builds of this repository.
 ///
-/// The evidence are the absolute source paths in the dep-info files next to the final
-/// artifacts and in those of the units. Cargo writes the sources of workspace members as
-/// relative paths into unit dep-info files, so a directory outside every worktree needs final
-/// artifacts or absolute unit sources that lead back to a worktree. Every local source must
-/// belong to this repository.
-fn ownership<'a>(
+/// A directory inside a worktree, or configured as the separate build directory of one,
+/// belongs to it. Any other directory needs a source file of a package of the worktrees in
+/// its dep-info files. In every directory each local source file named in the dep-info files
+/// must belong to a package of the worktrees, and each unit whose version cannot be read
+/// must be named like a package that a `Cargo.lock` of the worktrees lists. Cargo writes the
+/// sources of workspace members as relative paths, so a project that shares the directory
+/// shows up through its unknown package names and the final artifacts it leaves. Standard
+/// library builds of `-Zbuild-std` have names such as `core` that no `Cargo.lock` lists, so
+/// their directories are left out the same way.
+fn ownership(
     dir: &Scanned,
     graph: &Graph,
-    units: impl Iterator<Item = &'a (String, UnitFacts)>,
+    profiles: &BTreeMap<String, BTreeMap<UnitKey, (String, UnitFacts)>>,
+    versions: &BTreeMap<String, BTreeMap<UnitKey, String>>,
 ) -> Result<(), String> {
-    let mut traced = graph.worktrees.iter().any(|worktree| dir.canonical.starts_with(worktree));
-    let unit_sources = units
+    for (profile, units) in profiles {
+        for key in units.keys() {
+            let name = key.name.replace('-', "_");
+            let known = graph.names.contains(&name) || graph.workspace.contains(&name) || graph.local.contains(&name);
+            let has_version = versions.get(profile).is_some_and(|found| found.contains_key(key));
+            if !known && !has_version {
+                return Err(format!(
+                    "it holds builds of `{}`, a package no Cargo.lock of the worktrees lists, so another project may use it",
+                    key.name
+                ));
+            }
+        }
+    }
+    let mut traced = !dir.targets.is_empty() || graph.package_roots.iter().any(|root| dir.path.starts_with(root));
+    let hints = std::iter::once(&dir.path)
+        .chain(&dir.targets)
+        .flat_map(|path| layout::source_hints(path));
+    let unit_sources = profiles
+        .values()
+        .flat_map(BTreeMap::values)
         .flat_map(|(_, facts)| facts.sources.iter())
         .filter(|source| source.is_absolute() && !is_external(source))
         .cloned();
-    for source in layout::source_hints(&dir.path).into_iter().chain(unit_sources) {
+    let mut manifests = HashMap::new();
+    for source in hints.chain(unit_sources) {
         let source = lenient_canonical(&source);
-        if source.starts_with(&dir.canonical) {
+        if source.starts_with(&dir.path) {
             continue;
         }
-        if !graph.known_roots.iter().any(|root| source.starts_with(root)) {
+        if !graph.owns(&source, &mut manifests) {
             return Err(format!(
-                "it also holds builds of {}, which belongs to no worktree",
+                "it also holds builds of {}, which belongs to no package of the worktrees",
                 source.display()
             ));
         }
@@ -518,6 +676,16 @@ fn profile_dir(root: &Path, profile: &str) -> PathBuf {
     profile.split('/').fold(root.to_path_buf(), |path, part| path.join(part))
 }
 
+/// The profile directory relative to the build directory, with `/` between parts.
+fn relative_profile(root: &Path, profile: &Path) -> String {
+    let relative = profile.strip_prefix(root).unwrap_or(profile);
+    let parts: Vec<String> = relative
+        .components()
+        .map(|part| part.as_os_str().to_string_lossy().into_owned())
+        .collect();
+    parts.join("/")
+}
+
 /// The crate name of an incremental directory named `<crate>-<id>`.
 fn crate_name(dir: &Path) -> String {
     let name = dir
@@ -532,14 +700,16 @@ fn crate_name(dir: &Path) -> String {
 
 /// Measures the planned items. Everything that stays is measured first, so blocks an item
 /// shares with data that stays, such as copy-on-write clones and hard links, are not counted
-/// for the item.
+/// for the item. Blocks shared with files outside the build directories are counted.
 fn measure(dirs: &[Scanned], items: &mut [Item], walker: &mut Walker) {
     let planned: BTreeSet<PathBuf> = items.iter().flat_map(|item| item.paths.iter().cloned()).collect();
     for dir in dirs {
         measure_except(walker, &dir.path, &planned);
     }
     for item in items {
+        let before = walker.counted_shared();
         item.bytes = item.paths.iter().map(|path| walker.size(path)).sum();
+        item.shares_blocks = walker.counted_shared() > before;
     }
 }
 
@@ -584,7 +754,7 @@ fn execute(sweep: &mut Sweep) {
             Err(busy) => {
                 let reason = busy.reason();
                 for index in &indices {
-                    sweep.items[*index].error = Some(format!("skipped, the directory is {reason}"));
+                    sweep.items[*index].error = Some(format!("kept, the directory is {reason}"));
                 }
                 if let Some(first) = profiles.first() {
                     sweep.locked.push((first.clone(), reason));
@@ -594,15 +764,20 @@ fn execute(sweep: &mut Sweep) {
         };
         for index in indices {
             let item = &mut sweep.items[index];
+            let present = item.paths.iter().any(|path| remove::exists(path));
             match remove_item(item) {
-                Ok(()) => item.removed = true,
+                Ok(()) => {
+                    item.removed = true;
+                    item.freed = if present { item.bytes } else { 0 };
+                }
                 Err(message) => item.error = Some(message),
             }
         }
     }
 }
 
-/// Removes one item after checking once more that every path lies where it was planned.
+/// Removes one item after checking once more, under the locks, that every path lies where
+/// it was planned and that items chosen by age are still old enough.
 fn remove_item(item: &Item) -> Result<(), String> {
     if item.category == Category::Leftover {
         let Some(path) = item.paths.first() else {
@@ -613,30 +788,79 @@ fn remove_item(item: &Item) -> Result<(), String> {
             .and_then(|parent| parent.canonicalize().ok())
             .is_some_and(|parent| parent == item.root);
         if !direct_child || !layout::looks_like_build_dir(path) || path.join("Cargo.toml").exists() {
-            return Err("no longer looks like a leftover Cargo build directory".to_owned());
+            return Err("kept, it no longer looks like a leftover Cargo build directory".to_owned());
         }
     } else if !layout::looks_like_build_dir(&item.root) {
-        return Err("the build directory is no longer recognizable".to_owned());
+        return Err("kept, the build directory is no longer recognizable".to_owned());
     }
     for path in item.paths.iter().chain(&item.trailing) {
         if !remove::is_inside(path, &item.root) {
-            return Err(format!("{} lies outside {}", path.display(), item.root.display()));
+            return Err(format!("kept, {} lies outside {}", path.display(), item.root.display()));
         }
     }
     let _sessions = lock::lock_all(&item.session_locks)
-        .map_err(|busy| format!("skipped, a compiler session is {}", busy.reason()))?;
+        .map_err(|busy| format!("kept, a compiler session is {}", busy.reason()))?;
+    if let (Some(first), Some(_)) = (item.paths.first(), item.cutoff) {
+        if remove::exists(first) && !older_than(first, item.cutoff) {
+            return Err("kept, it was used after the sweep looked at it".to_owned());
+        }
+    }
     for path in item.paths.iter().chain(&item.trailing) {
-        remove::remove_tree(path).map_err(|err| format!("failed to remove {}: {err}", path.display()))?;
+        let result = if item.category == Category::Obsolete {
+            remove_unit_path(path)
+        } else {
+            remove::remove_tree(path)
+        };
+        result.map_err(|failure| removal_error(path, failure))?;
     }
     if item.category == Category::Obsolete {
         // A layout v2 unit lives in `build/<package>/<hash>`, an emptied package directory goes too.
         for parent in item.paths.iter().filter_map(|path| path.parent()) {
             if parent.parent().and_then(Path::file_name).is_some_and(|name| name == "build") {
-                let _ = std::fs::remove_dir(parent);
+                let _ = fs::remove_dir(parent);
             }
         }
     }
     Ok(())
+}
+
+/// Removes one path of a unit. In a unit directory the `fingerprint` directory goes first,
+/// so an interrupted removal leaves a unit Cargo rebuilds, and the dep-info files in `out`
+/// go last, so the unit keeps its version and a later sweep can finish the removal.
+fn remove_unit_path(path: &Path) -> Result<(), (PathBuf, io::Error)> {
+    let is_dir = fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir());
+    if is_dir {
+        remove::remove_tree(&path.join("fingerprint"))?;
+        let entries = |dir: &Path| -> Vec<PathBuf> {
+            let mut found: Vec<PathBuf> = fs::read_dir(dir)
+                .map(|entries| entries.filter_map(Result::ok).map(|entry| entry.path()).collect())
+                .unwrap_or_default();
+            found.sort();
+            found
+        };
+        for child in entries(path) {
+            if child.file_name().is_some_and(|name| name == "out") {
+                continue;
+            }
+            remove::remove_tree(&child)?;
+        }
+        for child in entries(&path.join("out")) {
+            if child.extension().is_none_or(|ext| ext != "d") {
+                remove::remove_tree(&child)?;
+            }
+        }
+    }
+    remove::remove_tree(path)
+}
+
+/// Describes a failed removal by the entry that could not be removed, relative to `path`.
+fn removal_error(path: &Path, (entry, err): (PathBuf, io::Error)) -> String {
+    match entry.strip_prefix(path) {
+        Ok(relative) if !relative.as_os_str().is_empty() => {
+            format!("partly removed, {} failed: {err}", relative.display())
+        }
+        _ => format!("not removed: {err}"),
+    }
 }
 
 /// Resolves the build directories and dependency graphs of all worktrees, a few at a time.

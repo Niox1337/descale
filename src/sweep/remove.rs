@@ -2,7 +2,7 @@
 
 use std::fs;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Whether `path` lies strictly inside `root`, which must be canonical. The parent of `path`
 /// is canonicalized but `path` itself is not, so a symlink at `path` is judged by where it
@@ -19,23 +19,45 @@ pub fn is_inside(path: &Path, root: &Path) -> bool {
 }
 
 /// Removes `path` and everything below it. Symlinks are removed as links and never followed.
-/// A path that is already gone counts as removed.
-pub fn remove_tree(path: &Path) -> io::Result<()> {
+/// A path that is already gone counts as removed. A failure names the entry that could not
+/// be removed.
+pub fn remove_tree(path: &Path) -> Result<(), (PathBuf, io::Error)> {
+    let failed = |err| (path.to_path_buf(), err);
     let meta = match fs::symlink_metadata(path) {
         Ok(meta) => meta,
         Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Err(err) => return Err(err),
+        Err(err) => return Err(failed(err)),
     };
     if meta.is_dir() {
-        for entry in fs::read_dir(path)? {
-            remove_tree(&entry?.path())?;
+        for entry in fs::read_dir(path).map_err(failed)? {
+            remove_tree(&entry.map_err(failed)?.path())?;
         }
-        ignore_missing(fs::remove_dir(path))
+        ignore_missing(fs::remove_dir(path)).map_err(failed)
     } else if meta.file_type().is_symlink() {
-        ignore_missing(fs::remove_file(path).or_else(|_| fs::remove_dir(path)))
+        ignore_missing(fs::remove_file(path).or_else(|_| fs::remove_dir(path))).map_err(failed)
     } else {
-        ignore_missing(fs::remove_file(path))
+        ignore_missing(remove_file(path, &meta)).map_err(failed)
     }
+}
+
+/// Removes a regular file. Windows refuses to delete read-only files, so the attribute is
+/// cleared on the file itself and the removal is tried again.
+fn remove_file(path: &Path, meta: &fs::Metadata) -> io::Result<()> {
+    match fs::remove_file(path) {
+        Err(err) if cfg!(windows) && err.kind() == io::ErrorKind::PermissionDenied && meta.permissions().readonly() => {
+            let mut permissions = meta.permissions();
+            #[allow(clippy::permissions_set_readonly_false)]
+            permissions.set_readonly(false);
+            fs::set_permissions(path, permissions)?;
+            fs::remove_file(path)
+        }
+        result => result,
+    }
+}
+
+/// Whether anything exists at `path`, without following a symlink.
+pub fn exists(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok()
 }
 
 fn ignore_missing(result: io::Result<()>) -> io::Result<()> {
@@ -63,10 +85,26 @@ mod tests {
         assert!(!is_inside(&dir.path().join("sibling"), &root));
     }
 
+    #[test]
+    fn removes_read_only_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let tree = dir.path().join("tree");
+        fs::create_dir_all(tree.join("out")).unwrap();
+        let file = tree.join("out/generated.rs");
+        fs::write(&file, "x").unwrap();
+        let mut permissions = fs::metadata(&file).unwrap().permissions();
+        permissions.set_readonly(true);
+        fs::set_permissions(&file, permissions).unwrap();
+
+        super::remove_tree(&tree).unwrap();
+
+        assert!(!super::exists(&tree));
+    }
+
     #[cfg(unix)]
     #[test]
     fn removes_symlinks_without_touching_their_targets() {
-        use super::remove_tree;
+        use super::{exists, remove_tree};
 
         let dir = tempfile::tempdir().unwrap();
         let outside = dir.path().join("outside");
@@ -80,7 +118,7 @@ mod tests {
 
         remove_tree(&tree).unwrap();
 
-        assert!(!tree.exists());
+        assert!(!exists(&tree));
         assert_eq!(fs::read_to_string(outside.join("keep")).unwrap(), "data");
         remove_tree(&tree).unwrap();
     }

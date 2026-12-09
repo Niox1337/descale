@@ -181,8 +181,33 @@ fn split_version<'a>(name: &str, dir: &'a str) -> Option<&'a str> {
     let normalize = |text: &str| text.replace('-', "_");
     let prefix = dir.get(..name.len())?;
     let rest = dir.get(name.len()..)?.strip_prefix('-')?;
-    (normalize(prefix) == normalize(name) && rest.starts_with(|ch: char| ch.is_ascii_digit()))
-        .then_some(rest)
+    (normalize(prefix) == normalize(name) && is_semver(rest)).then_some(rest)
+}
+
+/// Whether `text` is a full semantic version: three numbers, then an optional pre-release
+/// after `-` and optional build metadata after `+`, both dot separated identifiers.
+fn is_semver(text: &str) -> bool {
+    let (rest, build) = match text.split_once('+') {
+        Some((rest, build)) => (rest, Some(build)),
+        None => (text, None),
+    };
+    let (core, pre) = match rest.split_once('-') {
+        Some((core, pre)) => (core, Some(pre)),
+        None => (rest, None),
+    };
+    let numbers: Vec<&str> = core.split('.').collect();
+    let number = |part: &&str| {
+        !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()) && (*part == "0" || !part.starts_with('0'))
+    };
+    let identifiers = |text: &str| {
+        text.split('.').all(|part| {
+            !part.is_empty() && part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
+    };
+    numbers.len() == 3
+        && numbers.iter().all(number)
+        && pre.is_none_or(identifiers)
+        && build.is_none_or(identifiers)
 }
 
 /// Versions of the units of one profile. A unit that runs a build script takes the version
@@ -259,6 +284,14 @@ mod tests {
         assert_eq!(registry_version("serde", &two_versions), None);
         let longer_name = [source("serde_json-1.0.1/src/lib.rs")];
         assert_eq!(registry_version("serde", &longer_name), None);
+        let numbered_name = [source("foo-2-1.0.0/src/lib.rs")];
+        assert_eq!(registry_version("foo", &numbered_name), None);
+        assert_eq!(registry_version("foo-2", &numbered_name).as_deref(), Some("1.0.0"));
+        let build_metadata = [source("wasi-0.11.0+wasi-snapshot-preview1/src/lib.rs")];
+        assert_eq!(
+            registry_version("wasi", &build_metadata).as_deref(),
+            Some("0.11.0+wasi-snapshot-preview1")
+        );
         let truncated = [source("serde-1.0.1")];
         assert_eq!(registry_version("serde", &truncated), None);
         let git = [PathBuf::from("/home/u/.cargo/git/checkouts/serde-abc/1234567/src/lib.rs")];

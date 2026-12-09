@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use super::{Category, Detail, Graph, Scanned, Sweep, execute, measure, plan_directory};
+use crate::context::Outcome;
 use crate::disk::Walker;
 
 const OLD: &str = "1111111111111111";
@@ -11,6 +12,8 @@ const LIVE: &str = "2222222222222222";
 const APP: &str = "3333333333333333";
 const GIT: &str = "4444444444444444";
 const LEGACY: &str = "5555555555555555";
+const FOREIGN: &str = "6666666666666666";
+const NO_FINGERPRINT: &str = "7777777777777777";
 
 fn write(root: &Path, relative: &str, text: &str) {
     let path = root.join(relative);
@@ -39,6 +42,7 @@ impl Fixture {
         let worktree = base.join("work");
         let target = worktree.join("target");
         let registry = base.join("home/.cargo/registry/src/index.crates.io-0000000000000000");
+        write(&worktree, "Cargo.toml", "[package]\nname = \"app\"\n");
         write(&worktree, "src/lib.rs", "");
         write(&target, ".rustc_info.json", "{}");
         write(&target, "debug/.cargo-lock", "");
@@ -46,6 +50,7 @@ impl Fixture {
 
         dep_info(&target, &format!("debug/build/serde/{OLD}/out/serde-{OLD}.d"), &registry.join("serde-1.0.1/src/lib.rs"));
         write(&target, &format!("debug/build/serde/{OLD}/out/libserde-{OLD}.rlib"), "old");
+        write(&target, &format!("debug/build/serde/{OLD}/fingerprint/lib-serde"), "0123456789abcdef");
         dep_info(&target, &format!("debug/build/serde/{LIVE}/out/serde-{LIVE}.d"), &registry.join("serde-1.0.2/src/lib.rs"));
         write(&target, &format!("debug/build/serde/{LIVE}/out/libserde-{LIVE}.rlib"), "live");
         dep_info(&target, &format!("debug/build/app/{APP}/out/app-{APP}.d"), &worktree.join("src/lib.rs"));
@@ -75,32 +80,62 @@ impl Fixture {
     fn scanned(&self) -> Scanned {
         Scanned {
             path: self.target.clone(),
-            canonical: self.target.clone(),
             worktree: self.worktree.clone(),
+            targets: Vec::new(),
         }
     }
 
     fn graph(&self) -> Graph {
+        let names = ["serde", "app", "gitdep", "itoa"];
         Graph {
             live: BTreeSet::from([
                 ("serde".to_owned(), "1.0.2".to_owned()),
                 ("app".to_owned(), "0.1.0".to_owned()),
+                ("gitdep".to_owned(), "0.3.0".to_owned()),
             ]),
+            names: names.iter().map(|name| (*name).to_owned()).collect(),
             workspace: BTreeSet::from(["app".to_owned()]),
-            worktrees: vec![self.base.join("elsewhere")],
-            known_roots: vec![self.worktree.clone()],
+            local: BTreeSet::from(["app".to_owned()]),
+            package_roots: BTreeSet::from([self.worktree.clone()]),
+            configured: vec![self.target.clone()],
         }
     }
 
     fn plan(&self, graph: Option<&Graph>) -> Sweep {
+        self.plan_dir(&self.scanned(), graph)
+    }
+
+    fn plan_dir(&self, dir: &Scanned, graph: Option<&Graph>) -> Sweep {
         let mut sweep = Sweep::default();
         let mut walker = Walker::new();
-        let cutoff = SystemTime::now().checked_sub(Duration::from_secs(14 * 86_400));
-        let dir = self.scanned();
-        plan_directory(&dir, graph, cutoff, &mut walker, &mut sweep);
-        measure(&[dir], &mut sweep.items, &mut walker);
+        plan_directory(dir, graph, cutoff(), &mut walker, &mut sweep);
+        measure(std::slice::from_ref(dir), &mut sweep.items, &mut walker);
         sweep
     }
+
+    fn registry(&self, package: &str) -> PathBuf {
+        self.base
+            .join("home/.cargo/registry/src/index.crates.io-0000000000000000")
+            .join(package)
+            .join("src/lib.rs")
+    }
+}
+
+fn cutoff() -> Option<SystemTime> {
+    SystemTime::now().checked_sub(Duration::from_secs(14 * 86_400))
+}
+
+fn obsolete_crates(sweep: &Sweep) -> Vec<String> {
+    let mut crates: Vec<String> = sweep
+        .items
+        .iter()
+        .filter_map(|item| match &item.detail {
+            Detail::Obsolete { krate, version, .. } => Some(format!("{krate} {version}")),
+            _ => None,
+        })
+        .collect();
+    crates.sort();
+    crates
 }
 
 fn first_paths(sweep: &Sweep, category: Category) -> Vec<PathBuf> {
@@ -178,15 +213,155 @@ fn without_a_dependency_graph_only_incremental_data_is_planned() {
 #[test]
 fn a_build_directory_shared_with_another_project_keeps_its_dependencies() {
     let fixture = Fixture::new();
-    let foreign = fixture.base.join("other-project/src/lib.rs");
-    write(&fixture.base, "other-project/src/lib.rs", "");
-    dep_info(&fixture.target, "debug/build/other/6666666666666666/out/other-6666666666666666.d", &foreign);
+    // Cargo names the sources of workspace members relative to their workspace, so the other
+    // project only shows up through its package name.
+    let target = &fixture.target;
+    dep_info(target, &format!("debug/build/other/{FOREIGN}/out/other-{FOREIGN}.d"), Path::new("src/main.rs"));
+    let memchr = fixture.registry("memchr-2.7.0");
+    dep_info(target, "debug/build/memchr/8888888888888888/out/memchr-8888888888888888.d", &memchr);
 
     let sweep = fixture.plan(Some(&fixture.graph()));
 
     assert!(first_paths(&sweep, Category::Obsolete).is_empty());
     assert_eq!(sweep.obsolete_skipped.len(), 1);
-    assert!(sweep.obsolete_skipped[0].1.contains("other-project"), "{:?}", sweep.obsolete_skipped);
+    assert!(sweep.obsolete_skipped[0].1.contains("`other`"), "{:?}", sweep.obsolete_skipped);
+}
+
+#[test]
+fn a_build_directory_shared_with_a_nested_workspace_keeps_its_dependencies() {
+    let fixture = Fixture::new();
+    let tool = fixture.worktree.join("tools/gen");
+    write(&tool, "Cargo.toml", "[workspace]\n");
+    write(&tool, "src/main.rs", "");
+    // A final artifact of the nested workspace names its source by its absolute path.
+    write(
+        &fixture.target,
+        "debug/gen.d",
+        &format!("{}: {}\n", fixture.target.join("debug/gen").display(), tool.join("src/main.rs").display()),
+    );
+
+    let sweep = fixture.plan(Some(&fixture.graph()));
+
+    assert!(first_paths(&sweep, Category::Obsolete).is_empty());
+    assert!(sweep.obsolete_skipped[0].1.contains("tools/gen"), "{:?}", sweep.obsolete_skipped);
+}
+
+#[test]
+fn a_version_any_cargo_lock_lists_is_never_obsolete() {
+    let fixture = Fixture::new();
+    let mut graph = fixture.graph();
+    graph.live.insert(("itoa".to_owned(), "0.9.0".to_owned()));
+
+    let sweep = fixture.plan(Some(&graph));
+
+    assert_eq!(obsolete_crates(&sweep), ["serde 1.0.1"]);
+}
+
+#[test]
+fn a_legacy_unit_without_a_fingerprint_is_named_by_its_crate() {
+    let fixture = Fixture::new();
+    let target = &fixture.target;
+    write(target, &format!("release/deps/libsyn-{NO_FINGERPRINT}.rlib"), "syn");
+    write(target, &format!("release/deps/libsyn-{NO_FINGERPRINT}.rmeta"), "syn");
+    dep_info(target, &format!("release/deps/syn-{NO_FINGERPRINT}.d"), &fixture.registry("syn-1.0.0"));
+
+    let sweep = fixture.plan(Some(&fixture.graph()));
+
+    assert_eq!(obsolete_crates(&sweep), ["itoa 0.9.0", "serde 1.0.1", "syn 1.0.0"]);
+    let syn = sweep.items.iter().find(|item| item.paths[0].to_string_lossy().contains("syn")).unwrap();
+    assert!(syn.paths.last().unwrap().extension().is_some_and(|ext| ext == "d"), "{:?}", syn.paths);
+}
+
+#[test]
+fn a_separate_build_directory_is_traced_through_its_target_directory() {
+    let fixture = Fixture::new();
+    let build = fixture.base.join("build-dir/8c/ee05974405c120");
+    let target = fixture.base.join("target-dir");
+    write(&build, "debug/.cargo-build-lock", "");
+    dep_info(&build, &format!("debug/build/serde/{OLD}/out/serde-{OLD}.d"), &fixture.registry("serde-1.0.1"));
+    dep_info(&build, &format!("debug/build/app/{APP}/out/app-{APP}.d"), Path::new("src/lib.rs"));
+    write(
+        &target,
+        "debug/libapp.d",
+        &format!("{}: {}\n", target.join("debug/libapp.rlib").display(), fixture.worktree.join("src/lib.rs").display()),
+    );
+    let mut graph = fixture.graph();
+    graph.configured = vec![build.clone(), target.clone()];
+    let mut dir = Scanned {
+        path: build,
+        worktree: fixture.worktree.clone(),
+        targets: Vec::new(),
+    };
+
+    let untraced = fixture.plan_dir(&dir, Some(&graph));
+    dir.targets.push(target);
+    let traced = fixture.plan_dir(&dir, Some(&graph));
+
+    assert!(obsolete_crates(&untraced).is_empty());
+    assert_eq!(untraced.obsolete_skipped.len(), 1);
+    assert_eq!(obsolete_crates(&traced), ["serde 1.0.1"]);
+    assert!(traced.obsolete_skipped.is_empty(), "{:?}", traced.obsolete_skipped);
+}
+
+#[test]
+fn incremental_data_used_after_planning_is_kept() {
+    let fixture = Fixture::new();
+    let mut sweep = fixture.plan(Some(&fixture.graph()));
+    let stale = fixture.target.join("debug/incremental/app-1abc");
+    write(&stale, "s-a0-1-svh/query-cache.bin", "fresh");
+    fs::remove_dir_all(fixture.target.join(format!("debug/build/serde/{OLD}"))).unwrap();
+
+    execute(&mut sweep);
+
+    assert!(stale.is_dir());
+    let item = sweep.items.iter().find(|item| item.category == Category::Incremental).unwrap();
+    assert!(!item.removed);
+    assert!(item.error.as_deref().unwrap_or_default().contains("used after"), "{item:?}");
+    let gone = sweep
+        .items
+        .iter()
+        .find(|item| matches!(&item.detail, Detail::Obsolete { krate, .. } if krate == "serde"))
+        .unwrap();
+    assert!(gone.removed && gone.bytes > 0);
+    assert_eq!(gone.freed, 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn an_interrupted_unit_removal_takes_the_fingerprint_first_and_names_the_failing_entry() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let fixture = Fixture::new();
+    let mut sweep = fixture.plan(Some(&fixture.graph()));
+    let unit = fixture.target.join(format!("debug/build/serde/{OLD}"));
+    fs::set_permissions(unit.join("out"), fs::Permissions::from_mode(0o555)).unwrap();
+
+    execute(&mut sweep);
+    fs::set_permissions(unit.join("out"), fs::Permissions::from_mode(0o755)).unwrap();
+
+    let item = sweep.items.iter().find(|item| item.paths[0] == unit).unwrap();
+    assert!(!item.removed);
+    assert!(!unit.join("fingerprint").exists());
+    assert!(unit.join(format!("out/serde-{OLD}.d")).is_file());
+    let error = item.error.as_deref().unwrap_or_default();
+    assert!(error.starts_with("partly removed, out/"), "{error}");
+}
+
+#[test]
+fn strict_reports_findings_while_found_items_remain() {
+    let fixture = Fixture::new();
+    let mut sweep = fixture.plan(Some(&fixture.graph()));
+    sweep.dry_run = true;
+    assert_eq!(sweep.outcome(), Outcome::Findings);
+
+    sweep.dry_run = false;
+    assert_eq!(sweep.outcome(), Outcome::Findings);
+    execute(&mut sweep);
+    assert_eq!(sweep.outcome(), Outcome::Clean);
+
+    sweep.items[0].removed = false;
+    assert_eq!(sweep.outcome(), Outcome::Findings);
+    assert_eq!(Sweep::default().outcome(), Outcome::Clean);
 }
 
 #[test]
@@ -238,4 +413,19 @@ fn refuses_paths_that_left_the_build_directory() {
 
     assert!(outside.is_dir());
     assert!(sweep.items[0].error.as_deref().unwrap_or_default().contains("outside"));
+}
+
+#[cfg(unix)]
+#[test]
+fn finds_symlinked_profile_directories() {
+    let fixture = Fixture::new();
+    let elsewhere = fixture.base.join("elsewhere/profile");
+    write(&elsewhere, ".cargo-lock", "");
+    std::os::unix::fs::symlink(&elsewhere, fixture.target.join("x86_64-unknown-linux-gnu")).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, fixture.target.join("fast")).unwrap();
+
+    assert_eq!(
+        super::symlinked_profiles(&fixture.target, 0),
+        [fixture.target.join("fast"), fixture.target.join("x86_64-unknown-linux-gnu")]
+    );
 }
