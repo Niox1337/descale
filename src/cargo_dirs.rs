@@ -1,8 +1,6 @@
 //! Resolution of the directories Cargo uses for build output.
 
 use std::collections::BTreeSet;
-use std::env;
-use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -25,10 +23,10 @@ pub struct BuildDirs {
 ///
 /// Cargo applies its configuration files, environment variables and path templates.
 /// Only a manifest at the root of `workspace` counts, so a worktree nested inside another
-/// one does not resolve to the enclosing workspace. Rustup is told not to install toolchains.
+/// one does not resolve to the enclosing workspace. Cargo is started through `PATH` so that
+/// rustup picks the toolchain of the worktree, and rustup is told not to install toolchains.
 pub fn resolve(workspace: &Path) -> Result<BuildDirs, Error> {
-    let cargo = env::var_os("CARGO").unwrap_or_else(|| OsString::from("cargo"));
-    let output = Command::new(cargo)
+    let output = Command::new("cargo")
         .current_dir(workspace)
         .env("RUSTUP_AUTO_INSTALL", "0")
         .args(["metadata", "--format-version", "1", "--no-deps", "--manifest-path"])
@@ -40,10 +38,10 @@ pub fn resolve(workspace: &Path) -> Result<BuildDirs, Error> {
         })?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
-        let message = stderr
-            .lines()
-            .map(str::trim)
-            .find(|line| !line.is_empty())
+        let lines = || stderr.lines().map(str::trim).filter(|line| !line.is_empty());
+        let message = lines()
+            .find(|line| line.starts_with("error"))
+            .or_else(|| lines().last())
             .unwrap_or("cargo metadata failed");
         return Err(Error::Cargo(
             message.strip_prefix("error: ").unwrap_or(message).to_owned(),
