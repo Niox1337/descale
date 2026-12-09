@@ -202,7 +202,7 @@ fn plan(
     for (key, paths) in classification.units {
         summary.source_units += 1;
         let name = key.name.replace('-', "_");
-        if packages.contains(&name) || has_local_source(&paths) {
+        if packages.contains(&name) || has_local_source(&paths, &needles) {
             summary.local_packages.insert(key.name);
             continue;
         }
@@ -247,8 +247,9 @@ fn plan(
 /// Whether a unit is built from sources that may differ between worktrees. Cargo checks the
 /// files of path, directory and git sources by modification time, and such a unit hashes the
 /// same in every worktree. A unit is cloned only when every source it names is an absolute
-/// path inside a registry or git checkout, which are the same files for every worktree.
-fn has_local_source(paths: &[PathBuf]) -> bool {
+/// path inside a registry or git checkout, which are the same files for every worktree, or a
+/// file that a build script generated in the build directory being cloned.
+fn has_local_source(paths: &[PathBuf], build_dirs: &[Vec<u8>]) -> bool {
     let checks_by_time = paths
         .iter()
         .flat_map(|path| [path.join("fingerprint"), path.clone()])
@@ -265,10 +266,16 @@ fn has_local_source(paths: &[PathBuf]) -> bool {
         .flat_map(|path| dep_info_files(path))
         .flat_map(|file| layout::dep_info_entries(&file))
         .collect();
-    sources.is_empty()
-        || sources
+    let generated = |source: &Path| {
+        let text = source.to_string_lossy();
+        build_dirs
             .iter()
-            .any(|source| !source.is_absolute() || !layout::is_external_source(source))
+            .any(|dir| text.as_bytes().starts_with(dir.as_slice()))
+    };
+    sources.is_empty()
+        || sources.iter().any(|source| {
+            !source.is_absolute() || !(layout::is_external_source(source) || generated(source))
+        })
 }
 
 /// The dep-info files of one path of a unit: the file itself in the legacy `deps` directory,
@@ -857,6 +864,46 @@ mod tests {
         assert_eq!(summary.units, 1, "{:?}", summary.local_packages);
         assert!(summary.local_packages.is_empty());
         assert!(!actions.is_empty());
+    }
+
+    #[test]
+    fn clones_units_that_include_files_generated_in_the_build_directory() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("source");
+        let destination = temp.path().join("destination");
+        let registry = temp
+            .path()
+            .join(".cargo/registry/src/index/serde_core-1.0.0/src/lib.rs");
+        let generated = source.join(format!(
+            "debug/build/serde_core-{OTHER_HASH}/out/private.rs"
+        ));
+        write(
+            &source,
+            &format!("debug/deps/libserde_core-{HASH}.rlib"),
+            2_000,
+        );
+        fs::write(
+            source.join(format!("debug/deps/serde_core-{HASH}.d")),
+            format!(
+                "serde_core-{HASH}: {} {}\n",
+                registry.display(),
+                generated.display()
+            ),
+        )
+        .unwrap();
+        let fingerprint = source.join(format!("debug/.fingerprint/serde_core-{HASH}"));
+        fs::create_dir_all(&fingerprint).unwrap();
+        fs::write(
+            fingerprint.join("lib-serde_core.json"),
+            r#"{"local":[{"CheckDepInfo":{"dep_info":"x","checksum":false}}]}"#,
+        )
+        .unwrap();
+
+        let mut summary = Summary::default();
+        plan(&dirs(&source, &[]), &dirs(&destination, &[]), &mut summary).unwrap();
+
+        assert_eq!(summary.units, 1, "{:?}", summary.local_packages);
+        assert!(summary.local_packages.is_empty());
     }
 
     #[test]
