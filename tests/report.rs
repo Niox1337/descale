@@ -127,7 +127,22 @@ fn a_worktree_moved_with_mv_did_not_leave_its_build_directory_behind() {
     let output = run(env!("CARGO_BIN_EXE_descale"), &repo, &["report", "--json"]);
     let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
 
-    let left_behind = report["stale_directories"].to_string();
-    assert!(left_behind.contains("targets/gone"), "{report:#}");
-    assert!(!left_behind.contains("targets/moved"), "{report:#}");
+    let left_behind: Vec<&Path> = report["stale_directories"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| Path::new(entry["path"].as_str().unwrap()))
+        .collect();
+    assert!(
+        left_behind
+            .iter()
+            .any(|path| path.ends_with("targets/gone")),
+        "{report:#}"
+    );
+    assert!(
+        !left_behind
+            .iter()
+            .any(|path| path.ends_with("targets/moved")),
+        "{report:#}"
+    );
 }
