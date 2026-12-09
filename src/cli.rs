@@ -71,6 +71,10 @@ pub enum CacheCommand {
         /// Incremental data not touched for this many days counts as stale.
         #[arg(long, default_value_t = 14, value_name = "DAYS")]
         max_age: u64,
+        /// Also remove leftover build directories whose sources are gone but that no worktree
+        /// of this repository is known to have used.
+        #[arg(long)]
+        include_unmatched: bool,
     },
 }
 
@@ -104,6 +108,31 @@ mod tests {
     }
 
     #[test]
+    fn sweep_accepts_its_options() {
+        let cli = Cli::try_parse_from([
+            "descale",
+            "cache",
+            "sweep",
+            "--dry-run",
+            "--max-age",
+            "3",
+            "--include-unmatched",
+        ])
+        .unwrap();
+        assert!(matches!(
+            cli.command,
+            Command::Cache {
+                command: CacheCommand::Sweep {
+                    dry_run: true,
+                    yes: false,
+                    max_age: 3,
+                    include_unmatched: true
+                }
+            }
+        ));
+    }
+
+    #[test]
     fn trim_rejects_dry_run_with_fix() {
         let result = Cli::try_parse_from(["descale", "trim", "--dry-run", "--fix"]);
         assert!(result.is_err());
@@ -116,7 +145,12 @@ mod tests {
         assert!(matches!(
             cli.command,
             Command::Cache {
-                command: CacheCommand::Sweep { dry_run: false, yes: false, max_age: 14 }
+                command: CacheCommand::Sweep {
+                    dry_run: false,
+                    yes: false,
+                    max_age: 14,
+                    include_unmatched: false
+                }
             }
         ));
     }

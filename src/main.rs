@@ -54,7 +54,20 @@ fn run(cli: Cli) -> Result<Outcome, Error> {
         Command::Trim { dry_run, fix } => trim::run(&ctx, dry_run, fix),
         Command::Cache { command } => match command {
             CacheCommand::Why { package } => why::run(&ctx, package.as_deref()),
-            CacheCommand::Sweep { dry_run, yes, max_age } => sweep::run(&ctx, dry_run, yes, max_age),
+            CacheCommand::Sweep {
+                dry_run,
+                yes,
+                max_age,
+                include_unmatched,
+            } => sweep::run(
+                &ctx,
+                &sweep::Options {
+                    dry_run,
+                    yes,
+                    max_age,
+                    include_unmatched,
+                },
+            ),
         },
         Command::Worktree {
             command: WorktreeCommand::Seed { source, dry_run },
