@@ -185,6 +185,18 @@ impl Scanner<'_> {
                         self.build_entry(profile, &mut legacy, entry);
                     }
                 }
+                ("examples", true) => {
+                    // Entries sort after `.fingerprint`, so every legacy unit is known here.
+                    // Files named after a known unit hash belong to that unit, uplifted copies
+                    // without a hash stay unattributed.
+                    self.found.directories.push(child.path.clone());
+                    for entry in self.walker.children(&child.path) {
+                        match split_hash(&entry.name).and_then(|parts| legacy.get_mut(parts.hash)) {
+                            Some(unit) => unit.paths.push(entry.path),
+                            None => self.found.other.push(entry.path),
+                        }
+                    }
+                }
                 _ => self.found.other.push(child.path),
             }
         }
@@ -566,6 +578,24 @@ mod tests {
                 ("debug".to_owned(), "syn".to_owned())
             ]
         );
+    }
+
+    #[test]
+    fn attributes_legacy_examples_to_their_unit() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        write(root, &format!("debug/.fingerprint/app-{HASH_A}/example-chat"), 1_000);
+        write(root, &format!("debug/examples/chat-{HASH_A}"), 50_000);
+        write(root, &format!("debug/examples/chat-{HASH_A}.d"), 1_000);
+        write(root, "debug/examples/chat", 50_000);
+        write(root, &format!("debug/examples/other-{HASH_B}"), 2_000);
+
+        let usage = scan(root, &mut Walker::new());
+
+        assert_eq!(usage.units.len(), 1);
+        let (key, bytes) = usage.units.iter().next().unwrap();
+        assert_eq!(key.hash, HASH_A);
+        assert!(*bytes >= 52_000 && *bytes < 52_000 + SLACK, "bytes were {bytes}");
     }
 
     #[test]
