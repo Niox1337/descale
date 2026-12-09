@@ -13,6 +13,10 @@ use crate::disk::Walker;
 /// Number of hexadecimal digits in the metadata hash Cargo appends to unit names.
 const HASH_LEN: usize = 16;
 
+/// Greatest number of directory levels between the scanned root and a profile directory,
+/// as in `<root>/<target-dir>/<triple>/<profile>`.
+const MAX_PROFILE_DEPTH: usize = 3;
+
 /// Upper bound on dep-info files parsed while looking for a source directory.
 const HINT_FILE_LIMIT: usize = 500;
 
@@ -90,24 +94,32 @@ struct LegacyUnit {
 
 impl Scanner<'_> {
     fn root(&mut self, root: &Path) {
-        for child in self.walker.children(root) {
+        self.directory(root, "", 0);
+    }
+
+    /// Looks for profile directories below `dir`, which sits `depth` levels below the root.
+    fn directory(&mut self, dir: &Path, relative: &str, depth: usize) {
+        self.structural(dir);
+        for child in self.walker.children(dir) {
+            let name = if relative.is_empty() {
+                child.name.clone()
+            } else {
+                format!("{relative}/{}", child.name)
+            };
             if !child.is_dir {
                 self.other(&child.path);
             } else if is_profile_root(&child.path) {
-                self.profile(&child.name, &child.path);
+                self.profile(&name, &child.path);
+            } else if depth + 1 < MAX_PROFILE_DEPTH {
+                self.directory(&child.path, &name, depth + 1);
             } else {
-                for nested in self.walker.children(&child.path) {
-                    if nested.is_dir && is_profile_root(&nested.path) {
-                        self.profile(&format!("{}/{}", child.name, nested.name), &nested.path);
-                    } else {
-                        self.other(&nested.path);
-                    }
-                }
+                self.other(&child.path);
             }
         }
     }
 
     fn profile(&mut self, profile: &str, dir: &Path) {
+        self.structural(dir);
         let mut legacy: BTreeMap<String, LegacyUnit> = BTreeMap::new();
         for child in self.walker.children(dir) {
             match (child.name.as_str(), child.is_dir) {
@@ -117,12 +129,14 @@ impl Scanner<'_> {
                     self.usage.total += bytes;
                 }
                 (".fingerprint", true) => {
+                    self.structural(&child.path);
                     self.usage.layouts.insert(Layout::Legacy);
                     for entry in self.walker.children(&child.path) {
                         self.legacy_directory(&mut legacy, &entry);
                     }
                 }
                 ("deps", true) => {
+                    self.structural(&child.path);
                     self.usage.layouts.insert(Layout::Legacy);
                     for entry in self.walker.children(&child.path) {
                         let bytes = self.walker.size(&entry.path);
@@ -143,6 +157,7 @@ impl Scanner<'_> {
                     }
                 }
                 ("build", true) => {
+                    self.structural(&child.path);
                     for entry in self.walker.children(&child.path) {
                         self.build_entry(profile, &mut legacy, &entry);
                     }
@@ -198,6 +213,7 @@ impl Scanner<'_> {
                 return;
             }
         }
+        self.structural(&entry.path);
         for unit_dir in self.walker.children(&entry.path) {
             if unit_dir.is_dir && is_hash(&unit_dir.name) {
                 self.usage.layouts.insert(Layout::V2);
@@ -214,6 +230,12 @@ impl Scanner<'_> {
                 self.other(&unit_dir.path);
             }
         }
+    }
+
+    /// Counts the allocation of a directory entry that is not attributed to any unit.
+    fn structural(&mut self, dir: &Path) {
+        let bytes = self.walker.own(dir);
+        self.usage.total += bytes;
     }
 
     fn other(&mut self, path: &Path) {
@@ -362,6 +384,8 @@ mod tests {
 
     const HASH_A: &str = "06a19cdac396b6d9";
     const HASH_B: &str = "827f2bc63d18a115";
+    /// Room for the directory blocks that some file systems allocate.
+    const SLACK: u64 = 64 * 1024;
 
     fn write(root: &Path, relative: &str, bytes: usize) {
         let path = root.join(relative);
@@ -418,8 +442,8 @@ mod tests {
             .find(|(key, _)| key.name == "itoa")
             .map(|(_, bytes)| *bytes)
             .unwrap();
-        assert!(itoa >= 50_000 && itoa < 60_000, "itoa was {itoa}");
-        assert!(usage.incremental >= 100_000 && usage.incremental < 110_000);
+        assert!(itoa >= 50_000 && itoa < 50_000 + SLACK, "itoa was {itoa}");
+        assert!(usage.incremental >= 100_000 && usage.incremental < 100_000 + SLACK);
         assert!(usage.total >= 280_000, "total was {}", usage.total);
     }
 
@@ -444,7 +468,7 @@ mod tests {
             .map(|(key, bytes)| (key.name.clone(), *bytes))
             .unwrap();
         assert_eq!(compiled.0, "proc-macro2");
-        assert!(compiled.1 >= 66_000 && compiled.1 < 80_000, "bytes were {}", compiled.1);
+        assert!(compiled.1 >= 66_000 && compiled.1 < 66_000 + SLACK, "bytes were {}", compiled.1);
         assert!(usage.total >= 76_000);
     }
 
@@ -456,6 +480,19 @@ mod tests {
         let usage = scan(root, &mut Walker::new());
         let key = usage.units.keys().next().unwrap();
         assert_eq!(key.profile, "aarch64-apple-darwin/debug");
+    }
+
+    #[test]
+    fn finds_profiles_three_levels_below_the_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        write(root, &format!("analyzer/aarch64-apple-darwin/debug/build/itoa/{HASH_A}/out/x"), 4_096);
+        write(root, "analyzer/aarch64-apple-darwin/debug/incremental/app-1/data", 20_000);
+        write(root, "analyzer/aarch64-apple-darwin/a/b/ignored", 1_000);
+        let usage = scan(root, &mut Walker::new());
+        let key = usage.units.keys().next().unwrap();
+        assert_eq!(key.profile, "analyzer/aarch64-apple-darwin/debug");
+        assert!(usage.incremental >= 20_000);
     }
 
     #[test]

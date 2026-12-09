@@ -56,6 +56,17 @@ impl Walker {
         children
     }
 
+    /// Bytes allocated by the entry `path` itself, without anything below it.
+    pub fn own(&mut self, path: &Path) -> u64 {
+        match fs::symlink_metadata(path) {
+            Ok(meta) => self.cost(&meta),
+            Err(err) => {
+                self.note(&err);
+                0
+            }
+        }
+    }
+
     /// Bytes allocated by `path` and everything below it, without following symlinks.
     pub fn size(&mut self, path: &Path) -> u64 {
         match fs::symlink_metadata(path) {
