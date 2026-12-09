@@ -113,7 +113,10 @@ pub fn run(ctx: &Context, options: &Options) -> Result<Outcome, Error> {
         }
     }
 
-    let orphans = orphans::find(&worktrees, &configured, &mut walker);
+    // A worktree moved with plain `mv` did not leave its build directories behind.
+    let moved = crate::neighbours::find_moved(dir, &worktrees);
+    let (known, _) = crate::neighbours::relocate(&worktrees, &moved);
+    let orphans = orphans::find(&known, &configured, &mut walker);
     let analysis = analysis::analyze(&measured);
     let home = home_directory();
     let bloat = if options.deps {

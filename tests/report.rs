@@ -91,3 +91,43 @@ fn fails_outside_a_git_repository() {
         "stderr was: {stderr}"
     );
 }
+
+#[test]
+fn a_worktree_moved_with_mv_did_not_leave_its_build_directory_behind() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let repo = sample_repo(root);
+    let gone = root.join("repo-gone");
+    let moved = root.join("repo-moved");
+    for (path, branch) in [(&gone, "gone"), (&moved, "moved")] {
+        git(
+            &repo,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                path.to_str().unwrap(),
+                "-b",
+                branch,
+            ],
+        );
+    }
+    for (path, name) in [(&repo, "main"), (&gone, "gone"), (&moved, "moved")] {
+        fs::create_dir_all(path.join(".cargo")).unwrap();
+        fs::write(
+            path.join(".cargo/config.toml"),
+            format!("[build]\ntarget-dir = \"../targets/{name}\"\n"),
+        )
+        .unwrap();
+        run("cargo", path, &["build", "-q", "--offline"]);
+    }
+    fs::remove_dir_all(&gone).unwrap();
+    fs::rename(&moved, root.join("repo-renamed")).unwrap();
+
+    let output = run(env!("CARGO_BIN_EXE_descale"), &repo, &["report", "--json"]);
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+
+    let left_behind = report["stale_directories"].to_string();
+    assert!(left_behind.contains("targets/gone"), "{report:#}");
+    assert!(!left_behind.contains("targets/moved"), "{report:#}");
+}
