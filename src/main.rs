@@ -1,3 +1,4 @@
+mod analysis;
 mod cargo_dirs;
 mod cli;
 mod disk;

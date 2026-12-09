@@ -45,6 +45,21 @@ pub struct DirUsage {
     pub source_hint: Option<PathBuf>,
 }
 
+impl DirUsage {
+    /// Adds the usage of another directory that belongs to the same workspace.
+    pub fn merge(&mut self, other: DirUsage) {
+        self.total += other.total;
+        self.incremental += other.incremental;
+        for (key, bytes) in other.units {
+            *self.units.entry(key).or_default() += bytes;
+        }
+        self.layouts.extend(other.layouts);
+        if self.source_hint.is_none() {
+            self.source_hint = other.source_hint;
+        }
+    }
+}
+
 /// Measures everything below `root` and attributes it to units where possible.
 pub fn scan(root: &Path, walker: &mut Walker) -> DirUsage {
     let mut scanner = Scanner {
