@@ -91,3 +91,33 @@ pub fn repo_with_dependency(root: &Path) -> PathBuf {
     git(&repo, &["commit", "-q", "-a", "-m", "use the dependency"]);
     repo
 }
+
+/// Creates a repository whose crate depends on a crate inside the repository that is excluded
+/// from the workspace. The `feature` branch changes the value that crate returns.
+pub fn repo_with_vendored_dependency(root: &Path) -> PathBuf {
+    let repo = root.join("repo");
+    fs::create_dir_all(repo.join("src")).unwrap();
+    fs::create_dir_all(repo.join("vendor/foo/src")).unwrap();
+    fs::write(
+        repo.join("Cargo.toml"),
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n\
+         [workspace]\nexclude = [\"vendor/foo\"]\n\n[dependencies]\nfoo = { path = \"vendor/foo\" }\n",
+    )
+    .unwrap();
+    fs::write(
+        repo.join("vendor/foo/Cargo.toml"),
+        "[package]\nname = \"foo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    )
+    .unwrap();
+    fs::write(repo.join("vendor/foo/src/lib.rs"), "pub fn value() -> u32 { 1 }\n").unwrap();
+    fs::write(repo.join("src/main.rs"), "fn main() { println!(\"value={}\", foo::value()); }\n").unwrap();
+    fs::write(repo.join(".gitignore"), "target\n").unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-q", "-m", "initial"]);
+    git(&repo, &["checkout", "-q", "-b", "feature"]);
+    fs::write(repo.join("vendor/foo/src/lib.rs"), "pub fn value() -> u32 { 2 }\n").unwrap();
+    git(&repo, &["commit", "-q", "-a", "-m", "change the vendored crate"]);
+    git(&repo, &["checkout", "-q", "main"]);
+    repo
+}

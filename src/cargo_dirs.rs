@@ -50,6 +50,65 @@ pub fn resolve(workspace: &Path) -> Result<BuildDirs, Error> {
     parse_metadata(&output.stdout)
 }
 
+/// Names of the packages that live inside `workspace`, with `-` replaced by `_`.
+///
+/// This includes workspace members and path dependencies that are not members, which Cargo
+/// hashes relative to the workspace root so their units look identical in every worktree.
+/// The dependency graph is resolved, offline first.
+pub fn local_packages(workspace: &Path) -> Result<BTreeSet<String>, Error> {
+    let root = workspace.canonicalize().unwrap_or_else(|_| workspace.to_path_buf());
+    let mut last_error = None;
+    for offline in [true, false] {
+        let mut command = Command::new("cargo");
+        command
+            .current_dir(workspace)
+            .env("RUSTUP_AUTO_INSTALL", "0")
+            .args(["metadata", "--format-version", "1", "--manifest-path"])
+            .arg(workspace.join("Cargo.toml"));
+        if offline {
+            command.arg("--offline");
+        }
+        let output = command.output().map_err(|source| Error::Io {
+            context: "failed to run cargo".to_owned(),
+            source,
+        })?;
+        if output.status.success() {
+            return parse_local_packages(&output.stdout, &root);
+        }
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        last_error = stderr
+            .lines()
+            .map(str::trim)
+            .find(|line| line.starts_with("error"))
+            .map(|line| line.strip_prefix("error: ").unwrap_or(line).to_owned());
+    }
+    Err(Error::Cargo(
+        last_error.unwrap_or_else(|| "cargo metadata failed".to_owned()),
+    ))
+}
+
+fn parse_local_packages(json: &[u8], root: &Path) -> Result<BTreeSet<String>, Error> {
+    let value: Value = serde_json::from_slice(json)
+        .map_err(|err| Error::Cargo(format!("unreadable cargo metadata output: {err}")))?;
+    let packages = value
+        .get("packages")
+        .and_then(Value::as_array)
+        .ok_or_else(|| Error::Cargo("cargo metadata listed no packages".to_owned()))?;
+    let mut names = BTreeSet::new();
+    for package in packages {
+        let local = package.get("source").is_none_or(Value::is_null);
+        let manifest = package.get("manifest_path").and_then(Value::as_str);
+        let inside = manifest.is_some_and(|path| {
+            let path = Path::new(path);
+            path.canonicalize().unwrap_or_else(|_| path.to_path_buf()).starts_with(root)
+        });
+        if let (true, true, Some(name)) = (local, inside, package.get("name").and_then(Value::as_str)) {
+            names.insert(name.replace('-', "_"));
+        }
+    }
+    Ok(names)
+}
+
 fn parse_metadata(json: &[u8]) -> Result<BuildDirs, Error> {
     let value: Value = serde_json::from_slice(json)
         .map_err(|err| Error::Cargo(format!("unreadable cargo metadata output: {err}")))?;
@@ -99,6 +158,19 @@ mod tests {
         let dirs = parse_metadata(json).unwrap();
         let names: Vec<&str> = dirs.packages.iter().map(String::as_str).collect();
         assert_eq!(names, ["core", "my_app"]);
+    }
+
+    #[test]
+    fn local_packages_include_path_dependencies_inside_the_workspace_only() {
+        let json = br#"{"packages":[
+            {"name":"app","source":null,"manifest_path":"/w/app/Cargo.toml"},
+            {"name":"vendored-lib","source":null,"manifest_path":"/w/app/vendor/lib/Cargo.toml"},
+            {"name":"sibling","source":null,"manifest_path":"/other/sibling/Cargo.toml"},
+            {"name":"serde","source":"registry+https://github.com/rust-lang/crates.io-index","manifest_path":"/w/app/serde/Cargo.toml"}
+        ]}"#;
+        let names = super::parse_local_packages(json, std::path::Path::new("/w/app")).unwrap();
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        assert_eq!(names, ["app", "vendored_lib"]);
     }
 
     #[test]

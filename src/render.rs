@@ -171,10 +171,12 @@ pub fn seed_json(summary: &Summary) -> String {
         "destination": summary.destination.display().to_string(),
         "dry_run": summary.dry_run,
         "dependency_builds": summary.units,
+        "bytes": if summary.dry_run { summary.planned_bytes } else { summary.stats.total() },
         "cloned_bytes": summary.stats.cloned_bytes,
         "copied_bytes": summary.stats.copied_bytes,
         "already_present": summary.present,
-        "left_out_workspace_packages": summary.workspace_packages,
+        "left_out_local_packages": summary.local_packages,
+        "left_out_path_dependent_builds": summary.path_dependent,
         "seconds": summary.elapsed.as_secs_f64(),
     });
     to_json_text(&document)
@@ -207,20 +209,22 @@ pub fn seed_summary(summary: &Summary, home: Option<&Path>, color: bool) -> Stri
     let _ = writeln!(out, "{}", styles.paint(styles.headline, &headline));
 
     let stats = &summary.stats;
-    if units == 0 {
+    if units == 0 && summary.present > 0 {
         let _ = writeln!(out, "  Nothing to clone, the destination has every dependency build the source has.");
+    } else if units == 0 {
+        let _ = writeln!(out, "  The source has no dependency builds to clone.");
     } else if summary.dry_run {
-        let _ = writeln!(out, "  {units} {noun}, {}", format_bytes(stats.total()));
+        let _ = writeln!(out, "  {units} {noun}, {}", format_bytes(summary.planned_bytes));
     } else if stats.copied_bytes == 0 {
         let _ = writeln!(
             out,
-            "  {units} {noun}, {} cloned with copy-on-write, no extra disk space used",
+            "  {units} {noun}, {} cloned with copy-on-write, sharing data blocks with the source",
             format_bytes(stats.cloned_bytes)
         );
     } else if stats.cloned_bytes == 0 {
         let _ = writeln!(
             out,
-            "  {units} {noun}, {} copied because this file system cannot share blocks",
+            "  {units} {noun}, {} copied because copy-on-write is not available between these locations",
             format_bytes(stats.copied_bytes)
         );
         let _ = writeln!(out, "  The first build is still faster, but disk use grows by the copied size.");
@@ -232,16 +236,31 @@ pub fn seed_summary(summary: &Summary, home: Option<&Path>, color: bool) -> Stri
             format_bytes(stats.copied_bytes)
         );
     }
-    if !summary.workspace_packages.is_empty() {
-        let count = summary.workspace_packages.len();
+    if !summary.local_packages.is_empty() {
+        let count = summary.local_packages.len();
         let _ = writeln!(
             out,
-            "  Left out {count} workspace package{}, which Cargo recompiles anyway",
-            if count == 1 { "" } else { "s" }
+            "  Left out {count} package{} that live in the worktree, Cargo recompiles {} anyway",
+            if count == 1 { "" } else { "s" },
+            if count == 1 { "it" } else { "them" }
+        );
+    }
+    if summary.path_dependent > 0 {
+        let count = summary.path_dependent;
+        let _ = writeln!(
+            out,
+            "  Left out {count} build{} whose output refers to the source directory, Cargo reruns {} on demand",
+            if count == 1 { "" } else { "s" },
+            if count == 1 { "it" } else { "them" }
         );
     }
     if summary.present > 0 {
-        let _ = writeln!(out, "  Kept {} build(s) the destination already had", summary.present);
+        let count = summary.present;
+        let _ = writeln!(
+            out,
+            "  Kept {count} build{} the destination already had",
+            if count == 1 { "" } else { "s" }
+        );
     }
     if !summary.dry_run && units > 0 {
         let _ = writeln!(out, "\nRun cargo build in {destination} to compile only the workspace crates.");

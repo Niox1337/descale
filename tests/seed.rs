@@ -2,7 +2,7 @@ mod common;
 
 use std::process::Output;
 
-use common::{git, run, repo_with_dependency};
+use common::{git, repo_with_dependency, repo_with_vendored_dependency, run};
 
 fn descale(dir: &std::path::Path, args: &[&str]) -> Output {
     run(env!("CARGO_BIN_EXE_descale"), dir, args)
@@ -25,7 +25,7 @@ fn seeded_worktree_only_compiles_the_workspace_crate() {
     let seeded = descale(&feature, &["worktree", "seed", repo.to_str().unwrap()]);
     let seeded = String::from_utf8(seeded.stdout).unwrap();
     assert!(seeded.contains("1 dependency build"), "{seeded}");
-    assert!(seeded.contains("Left out 1 workspace package"), "{seeded}");
+    assert!(seeded.contains("Left out 1 package"), "{seeded}");
 
     let build = run("cargo", &feature, &["build", "-v", "--offline"]);
     let log = String::from_utf8_lossy(&build.stderr);
@@ -52,4 +52,24 @@ fn rejects_a_source_that_is_not_a_worktree_of_the_repository() {
     assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("not a worktree"), "{stderr}");
+}
+
+#[test]
+fn does_not_clone_path_dependencies_that_live_inside_the_worktree() {
+    let temp = tempfile::tempdir().unwrap();
+    let repo = repo_with_vendored_dependency(temp.path());
+    let feature = temp.path().join("repo-feature");
+    git(&repo, &["worktree", "add", "-q", feature.to_str().unwrap(), "feature"]);
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+    run("cargo", &repo, &["build", "-q", "--offline"]);
+
+    let seeded = descale(&feature, &["worktree", "seed", repo.to_str().unwrap()]);
+    let seeded = String::from_utf8(seeded.stdout).unwrap();
+    assert!(seeded.contains("Left out 2 packages"), "{seeded}");
+
+    let build = run("cargo", &feature, &["build", "-v", "--offline"]);
+    let log = String::from_utf8_lossy(&build.stderr);
+    assert!(!log.contains("Fresh foo"), "the vendored crate was cloned:\n{log}");
+    let output = run("cargo", &feature, &["run", "-q", "--offline"]);
+    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "value=2");
 }
