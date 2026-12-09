@@ -36,37 +36,42 @@ pub fn run(dir: &Path) -> Result<(), Error> {
         }
     }
 
-    let mut walker = Walker::new();
-    let mut measured: Vec<Measured> = Vec::new();
-    let mut owners: Vec<(PathBuf, usize)> = Vec::new();
+    let mut measured: Vec<Measured> = resolved
+        .iter()
+        .map(|(worktree, dirs)| Measured {
+            worktree: (*worktree).clone(),
+            usage: DirUsage::default(),
+            packages: dirs.packages.clone(),
+            shared_with: None,
+        })
+        .collect();
     let mut configured = Vec::new();
-    for (worktree, dirs) in resolved {
-        let index = measured.len();
-        let mut usage = DirUsage::default();
-        let mut shared_with = None;
+    let mut pending = Vec::new();
+    for (index, (_, dirs)) in resolved.iter().enumerate() {
         configured.push(dirs.build.clone());
         configured.push(dirs.target.clone());
-        for (directory, key) in distinct_directories(&dirs) {
-            if !directory.exists() {
-                continue;
-            }
-            match owners.iter().find(|(owned, _)| key.starts_with(owned)) {
-                Some((_, owner)) if *owner != index => {
-                    shared_with.get_or_insert(*owner);
-                }
-                Some(_) => {}
-                None => {
-                    owners.push((key, index));
-                    usage.merge(layout::scan(&directory, &mut walker));
-                }
+        for (directory, key) in distinct_directories(dirs) {
+            if directory.exists() {
+                pending.push((index, directory, key));
             }
         }
-        measured.push(Measured {
-            worktree: worktree.clone(),
-            usage,
-            packages: dirs.packages,
-            shared_with,
-        });
+    }
+    // A directory that contains another one is scanned first so the nested one is not counted twice.
+    pending.sort_by_key(|(_, _, key)| key.components().count());
+
+    let mut walker = Walker::new();
+    let mut owners: Vec<(PathBuf, usize)> = Vec::new();
+    for (index, directory, key) in pending {
+        match owners.iter().find(|(owned, _)| key.starts_with(owned)) {
+            Some((_, owner)) if *owner != index => {
+                measured[index].shared_with.get_or_insert(*owner);
+            }
+            Some(_) => {}
+            None => {
+                owners.push((key, index));
+                measured[index].usage.merge(layout::scan(&directory, &mut walker));
+            }
+        }
     }
 
     let orphans = orphans::find(&worktrees, &configured, &mut walker);
@@ -95,17 +100,13 @@ pub fn run(dir: &Path) -> Result<(), Error> {
 }
 
 /// Returns the directories of one workspace with their canonical paths, each distinct location once.
-///
-/// A directory that contains the other one comes first so the nested one is not counted twice.
-/// Otherwise the build directory comes first, which attributes hard linked artifacts to their unit.
+/// The build directory comes first, which attributes hard linked artifacts to their unit.
 fn distinct_directories(dirs: &BuildDirs) -> Vec<(PathBuf, PathBuf)> {
     let canonical = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
     let build = (dirs.build.clone(), canonical(&dirs.build));
     let target = (dirs.target.clone(), canonical(&dirs.target));
     if build.1 == target.1 {
         vec![build]
-    } else if build.1.starts_with(&target.1) {
-        vec![target, build]
     } else {
         vec![build, target]
     }

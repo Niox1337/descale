@@ -48,7 +48,8 @@ pub struct Analysis {
 
 /// Finds dependency builds that exist in several worktrees.
 ///
-/// A unit counts as duplicated when two worktrees hold the same crate, hash and profile.
+/// A unit counts as duplicated when two worktrees hold the same crate and hash.
+/// The hash already encodes the profile and the target.
 /// The largest copy is kept and every other copy counts as duplicated.
 /// Units of workspace packages are ignored because sharing them saves no compilation.
 pub fn analyze(measured: &[Measured]) -> Analysis {
@@ -68,7 +69,7 @@ pub fn analyze(measured: &[Measured]) -> Analysis {
     analysis.incremental = analysis.rows.iter().map(|row| row.incremental).sum();
 
     let workspace: BTreeSet<&String> = measured.iter().flat_map(|m| &m.packages).collect();
-    let mut copies: BTreeMap<(&str, String, &str), (&str, Vec<(usize, u64)>)> = BTreeMap::new();
+    let mut copies: BTreeMap<(String, &str), (&str, Vec<(usize, u64)>)> = BTreeMap::new();
     for (index, m) in measured.iter().enumerate() {
         for (key, bytes) in &m.usage.units {
             let name = key.name.replace('-', "_");
@@ -76,14 +77,14 @@ pub fn analyze(measured: &[Measured]) -> Analysis {
                 continue;
             }
             let entry = copies
-                .entry((&key.profile, name, &key.hash))
+                .entry((name, &key.hash))
                 .or_insert((&key.name, Vec::new()));
             entry.1.push((index, *bytes));
         }
     }
 
     let mut crates: BTreeMap<String, DuplicatedCrate> = BTreeMap::new();
-    for ((_, name, _), (display, holders)) in copies {
+    for ((name, _), (display, holders)) in copies {
         if holders.len() < 2 {
             continue;
         }
@@ -172,7 +173,7 @@ mod tests {
     }
 
     #[test]
-    fn ignores_units_that_differ_by_hash_or_profile() {
+    fn ignores_units_that_differ_by_hash() {
         let all = [
             measured(
                 &[
@@ -183,7 +184,7 @@ mod tests {
             ),
             measured(
                 &[
-                    (key("release", "syn", "1111111111111111"), 50),
+                    (key("release", "syn", "4444444444444444"), 50),
                     (key("debug", "app", "3333333333333333"), 70),
                 ],
                 0,
@@ -192,6 +193,15 @@ mod tests {
         let analysis = analyze(&all);
         assert_eq!(analysis.duplicated, 0);
         assert!(analysis.crates.is_empty());
+    }
+
+    #[test]
+    fn matches_units_found_under_different_profile_paths() {
+        let all = [
+            measured(&[(key("debug", "syn", "1111111111111111"), 50)], 0),
+            measured(&[(key("cache/debug", "syn", "1111111111111111"), 50)], 0),
+        ];
+        assert_eq!(analyze(&all).duplicated, 50);
     }
 
     #[test]
