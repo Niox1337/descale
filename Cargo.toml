@@ -7,6 +7,7 @@ description = "Share Rust build artifacts across git worktrees and AI coding age
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/Niox1337/descale"
 readme = "README.md"
+exclude = ["assets/", ".github/"]
 keywords = ["git-worktree", "target-directory", "build-cache", "disk-usage", "cargo"]
 categories = ["development-tools::cargo-plugins", "development-tools::build-utils", "command-line-utilities"]
 
