@@ -15,7 +15,7 @@ pub struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
-    /// Read-only audit of dependency bloat and target/ waste.
+    /// Audit build directory disk usage and duplication across git worktrees.
     Report,
     /// Show duplicate crate versions and heavy dependency subtrees.
     Deps,

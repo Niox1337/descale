@@ -6,8 +6,10 @@ mod error;
 mod layout;
 mod orphans;
 mod render;
+mod report;
 mod worktree;
 
+use std::env;
 use std::process::ExitCode;
 
 use clap::Parser;
@@ -27,5 +29,14 @@ fn main() -> ExitCode {
 }
 
 fn run(command: Command) -> Result<(), Error> {
-    Err(Error::NotImplemented(command.to_string()))
+    match command {
+        Command::Report => {
+            let dir = env::current_dir().map_err(|source| Error::Io {
+                context: "failed to read the current directory".to_owned(),
+                source,
+            })?;
+            report::run(&dir)
+        }
+        other => Err(Error::NotImplemented(other.to_string())),
+    }
 }
