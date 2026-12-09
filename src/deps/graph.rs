@@ -54,11 +54,32 @@ pub struct Kinds {
     pub normal: bool,
     pub build: bool,
     pub dev: bool,
+    /// A normal or build dependency of a package that is not a workspace member and that
+    /// `cargo tree` prints only with dev dependencies. Cargo builds it only for tests, for
+    /// instance because the package itself is a dev dependency, so it is not followed without
+    /// dev dependencies. `normal` and `build` still say what kind of dependency it is.
+    pub test_only: bool,
 }
 
 impl Kinds {
     fn follows(self, with_dev: bool) -> bool {
+        if self.test_only {
+            return with_dev;
+        }
         self.normal || self.build || (with_dev && self.dev)
+    }
+}
+
+/// Sets `normal` and `build` on `kinds` as the manifest declares the edge. An edge without
+/// a declaration is a normal dependency.
+fn declare(kinds: &mut Kinds, declared: Option<&Kinds>) {
+    match declared {
+        Some(found) if found.build && !found.normal => kinds.build = true,
+        Some(found) if found.build => {
+            kinds.build = true;
+            kinds.normal = true;
+        }
+        _ => kinds.normal = true,
     }
 }
 
@@ -309,21 +330,24 @@ impl Graph {
         let mut merged: Vec<BTreeMap<usize, Kinds>> = vec![BTreeMap::new(); packages.len()];
         for &(from, to) in &build.edges {
             let (from, to) = (at(build, from), at(build, to));
-            let kinds = merged[from].entry(to).or_default();
-            match declared.get(&(from, to)) {
-                Some(found) if found.build && !found.normal => kinds.build = true,
-                Some(found) if found.build => {
-                    kinds.build = true;
-                    kinds.normal = true;
-                }
-                _ => kinds.normal = true,
-            }
+            declare(
+                merged[from].entry(to).or_default(),
+                declared.get(&(from, to)),
+            );
         }
         for &(from, to) in &test.edges {
             let (from, to) = (at(test, from), at(test, to));
             let kinds = merged[from].entry(to).or_default();
-            if !kinds.normal && !kinds.build {
+            if kinds.normal || kinds.build {
+                continue;
+            }
+            if packages[from].member {
                 kinds.dev = true;
+            } else {
+                // Dev dependencies of other packages are never built, so this is a normal or
+                // build dependency that only a build with dev dependencies has.
+                declare(kinds, declared.get(&(from, to)));
+                kinds.test_only = true;
             }
         }
         let order = |a: &usize, b: &usize| by_name_and_version(&packages[*a], &packages[*b]);
@@ -354,24 +378,26 @@ impl Graph {
 
     /// Crates that must be compiled before the build script or proc macro of `package` can run:
     /// the build dependencies with their dependencies, and for a proc macro its dependencies.
-    pub fn compile_time_dependencies(&self, package: usize) -> Vec<usize> {
+    /// `with_dev` follows the edges that only a build with dev dependencies has, which a package
+    /// that only tests need requires.
+    pub fn compile_time_dependencies(&self, package: usize, with_dev: bool) -> Vec<usize> {
         let mut roots: Vec<usize> = self.edges[package]
             .iter()
-            .filter(|edge| edge.kinds.build)
+            .filter(|edge| edge.kinds.build && edge.kinds.follows(with_dev))
             .map(|edge| edge.to)
             .collect();
         if self.packages[package].proc_macro {
             roots.extend(
                 self.edges[package]
                     .iter()
-                    .filter(|edge| edge.kinds.normal)
+                    .filter(|edge| edge.kinds.normal && edge.kinds.follows(with_dev))
                     .map(|edge| edge.to),
             );
         }
         if roots.is_empty() {
             return Vec::new();
         }
-        let seen = self.reach(&roots, false, None);
+        let seen = self.reach(&roots, with_dev, None);
         (0..seen.len())
             .filter(|&index| seen[index] && index != package)
             .collect()
@@ -380,6 +406,7 @@ impl Graph {
     /// Packages that build scripts and proc macros need, with the proc macros themselves.
     /// A cross build compiles them for the host.
     pub fn host_packages(&self) -> BTreeSet<usize> {
+        let built = self.reachable(false);
         let mut host = BTreeSet::new();
         for package in 0..self.packages.len() {
             let builds = self.edges[package].iter().any(|edge| edge.kinds.build);
@@ -387,7 +414,7 @@ impl Graph {
                 host.insert(package);
             }
             if builds || self.packages[package].proc_macro {
-                host.extend(self.compile_time_dependencies(package));
+                host.extend(self.compile_time_dependencies(package, !built[package]));
             }
         }
         host
@@ -1069,6 +1096,47 @@ pub mod tests {
             .unwrap();
         // compat 2.0.0 depends on compat 1.0.0 to re-export it, so upgrading compat is no fix.
         assert!(matches!(old.cause, Cause::Deeper { .. }), "{:?}", old.cause);
+    }
+
+    #[test]
+    fn a_proc_macro_that_only_tests_use_still_needs_its_own_dependencies() {
+        use crate::deps::tree::Tree;
+        let build = "\
+0app v0.1.0 (/work/app)|default
+1fast v1.0.0|
+";
+        let test = "\
+0app v0.1.0 (/work/app)|default
+1fast v1.0.0|simd
+2simd v1.0.0|
+1macros v1.0.0 (proc-macro)|
+2syn v2.0.0|full
+3unicode-ident v1.0.0|
+2quote v1.0.0|
+";
+        let graph = Graph::from_trees(&Tree::parse(build), &Tree::parse(test), None).unwrap();
+        let find = |name: &str| {
+            graph
+                .packages
+                .iter()
+                .position(|p| p.name == name)
+                .unwrap()
+        };
+        let built = graph.reachable(false);
+        assert!(!built[find("macros")] && !built[find("syn")]);
+        assert!(
+            !built[find("simd")],
+            "an edge of a built package that only tests have is not built"
+        );
+        let mut needed = graph.compile_time_dependencies(find("macros"), !built[find("macros")]);
+        needed.sort();
+        let mut expected = vec![find("syn"), find("unicode-ident"), find("quote")];
+        expected.sort();
+        assert_eq!(needed, expected);
+        assert!(
+            graph.host_packages().contains(&find("unicode-ident")),
+            "a cross build compiles the dependencies of a proc macro for the host"
+        );
     }
 
     #[test]
