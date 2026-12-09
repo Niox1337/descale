@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/banner.png" alt="descale: share Rust builds across git worktrees and AI agents. A single copy-on-write target directory fans out to agent-1, agent-2 and feature-x at +0 GB each." width="100%">
+</p>
+
 # descale
 
 **Share Rust build artifacts across git worktrees and AI coding agents. Stop every worktree from recompiling the same dependencies and filling your disk with duplicate `target/` directories.**
