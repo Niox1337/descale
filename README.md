@@ -8,7 +8,7 @@ descale is a Cargo companion CLI that seeds new worktrees from existing builds w
 ![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue)
 ![MSRV 1.85](https://img.shields.io/badge/MSRV-1.85-orange)
 
-> **Status:** early development. The command line interface is in place, but no command is implemented yet. Every subcommand currently exits with a "not implemented yet" error. See the [roadmap](#roadmap).
+> **Status:** early development. `descale report` works. The other subcommands are in the command line interface but still exit with a "not implemented yet" error. See the [roadmap](#roadmap).
 
 ## The problem: one repository, many `target/` directories
 
@@ -46,9 +46,35 @@ descale takes a different route. Every worktree keeps its own private build dire
 
 ### Audit disk usage across worktrees: `descale report`
 
-- Read-only and zero configuration. It finds every worktree of the repository and inspects all their build directories in one pass.
-- Shows total disk usage, how much of it is duplicated dependency builds, and how much belongs to deleted branches or worktrees.
-- Adds a short summary of dependency bloat: over-provisioned features, duplicate crate versions and heavy transitive subtrees.
+- Read-only and zero configuration. It finds every worktree of the repository, asks Cargo where each one builds, and inspects all build directories in one pass.
+- Leads with one line, for example `38.2 GB in 4 worktrees, 24.1 GB duplicated`.
+- Shows the disk usage of each worktree, how much of it is incremental cache, and how much of it is dependency builds that another worktree already holds.
+- Lists the crates that are compiled most often, and build directories that belong to worktrees that no longer exist.
+- Understands both the legacy build directory layout (`deps/`, `.fingerprint/`) and the layout of Cargo 1.100 and newer (`build/<package>/<hash>/`), and honors `target-dir`, `build-dir` and the matching environment variables.
+
+```text
+322.5 MB in 3 worktrees, 157.9 MB duplicated
+
+Worktrees
+  WORKTREE            BRANCH  BUILD DIR  INCREMENTAL  DUPLICATED
+  ~/code/descale      main     145.7 MB      29.0 MB     10.3 MB
+  ~/code/descale-a    tmp-a     88.4 MB       3.3 MB     66.2 MB
+  ~/code/descale-b    tmp-b     88.4 MB       3.3 MB     81.4 MB
+
+Most duplicated dependencies
+  CRATE         WORKTREES  DUPLICATED
+  clap_builder          3     59.9 MB
+  serde_core            3     22.0 MB
+  syn                   3     20.5 MB
+```
+
+A dependency build counts as duplicated when the same crate, with the same hash and profile, exists in more than one worktree. The largest copy is kept and every other copy counts as duplicated, so the number is what sharing could save at most. Cargo computes the hash from the crate version, features, profile, compiler and target, not from the worktree path, which is why copies in different worktrees can be recognized.
+
+Known limits of this version:
+
+- Blocks shared through copy-on-write are not detected, so a cloned build directory still counts as duplicated.
+- The Cargo workspace must be at the root of the worktree.
+- Sizes are allocated bytes in decimal units. Hard linked files are counted once.
 
 ### Clean `target/` without `cargo clean`: `descale cache sweep`
 
@@ -143,7 +169,7 @@ cargo install --git https://github.com/Niox1337/descale
 ## Roadmap
 
 - [x] Command line interface skeleton
-- [ ] `descale report`: disk usage and duplication across worktrees
+- [x] `descale report`: disk usage and duplication across worktrees
 - [ ] `descale worktree seed` with copy-on-write on APFS, btrfs and XFS
 - [ ] `descale cache sweep` across worktrees
 - [ ] `descale cache why`
