@@ -118,7 +118,8 @@ pub fn run(ctx: &Context, options: &Options) -> Result<Outcome, Error> {
     }
     let mut notes = Vec::new();
     let (metadata, complete) = read_metadata(&ctx.dir, &platform, &mut notes)?;
-    let (graph, from_tree) = match load_trees(&ctx.dir, options.target.as_deref(), Some(&metadata)) {
+    let (graph, from_tree) = match load_trees(&ctx.dir, options.target.as_deref(), Some(&metadata))
+    {
         Ok(graph) => (graph, true),
         Err(err) if tree_unsupported(&err) && complete => {
             notes.push(format!(
@@ -139,18 +140,34 @@ pub fn run(ctx: &Context, options: &Options) -> Result<Outcome, Error> {
         profile: options.profile.as_deref().map(profile_directory),
         host_packages: graph.host_packages(),
     };
-    let sizes = units::measure(&graph, &[dirs.build, dirs.target], &workspace_root, &selection);
+    let sizes = units::measure(
+        &graph,
+        &[dirs.build, dirs.target],
+        &workspace_root,
+        &selection,
+    );
     if let (Some(wanted), Some(sizes)) = (&selection.profile, &sizes) {
         if sizes.profiles.is_empty() {
             let mut found: Vec<&str> = sizes.seen_profiles.iter().map(String::as_str).collect();
             found.dedup();
-            let found = if found.is_empty() { "none".to_owned() } else { found.join(", ") };
+            let found = if found.is_empty() {
+                "none".to_owned()
+            } else {
+                found.join(", ")
+            };
             return Err(Error::Deps(format!(
                 "no builds of the profile `{wanted}` found, the build directory holds these profile directories: {found}"
             )));
         }
     }
-    let analysis = analyze(graph, platform, from_tree, sizes, notes, &IndexCache::open());
+    let analysis = analyze(
+        graph,
+        platform,
+        from_tree,
+        sizes,
+        notes,
+        &IndexCache::open(),
+    );
     let text = if ctx.json {
         to_json_text(&output::document(&analysis))
     } else {
@@ -168,7 +185,11 @@ pub fn run(ctx: &Context, options: &Options) -> Result<Outcome, Error> {
 /// platform on disk, which a build for one platform does not download. Then the metadata of
 /// the chosen platform is read, and finally the workspace members alone. Returns whether the
 /// metadata covers the whole graph of the platform.
-fn read_metadata(dir: &Path, platform: &Platform, notes: &mut Vec<String>) -> Result<(Value, bool), Error> {
+fn read_metadata(
+    dir: &Path,
+    platform: &Platform,
+    notes: &mut Vec<String>,
+) -> Result<(Value, bool), Error> {
     let full = match cargo_dirs::resolve_graph(dir, &[]) {
         Ok(metadata) => return Ok((metadata, true)),
         Err(err) => err,
@@ -194,9 +215,14 @@ fn tree_unsupported(err: &Error) -> bool {
     let Error::Cargo(message) = err else {
         return false;
     };
-    ["no such command", "unexpected argument", "wasn't expected", "unrecognized"]
-        .iter()
-        .any(|sign| message.contains(sign))
+    [
+        "no such command",
+        "unexpected argument",
+        "wasn't expected",
+        "unrecognized",
+    ]
+    .iter()
+    .any(|sign| message.contains(sign))
 }
 
 /// Counts duplicate versions and finds the heaviest dependency for the platform Cargo builds
@@ -204,7 +230,12 @@ fn tree_unsupported(err: &Error) -> bool {
 /// are ignored, so versions that only tests pull in are not counted, and the heaviest
 /// dependency is the one with the most crates only reachable through it.
 pub fn summarize(ctx: &Context) -> Result<Summary, Error> {
-    let build = Tree::parse(&cargo_dirs::tree(&ctx.dir, "normal,build", tree::FORMAT, None)?);
+    let build = Tree::parse(&cargo_dirs::tree(
+        &ctx.dir,
+        "normal,build",
+        tree::FORMAT,
+        None,
+    )?);
     Ok(summary(&Graph::from_trees(&build, &build, None)?))
 }
 
@@ -215,15 +246,18 @@ fn summary(graph: &Graph) -> Summary {
     Summary {
         crates_with_several_versions: duplicates.len(),
         duplicate_versions: duplicates.iter().map(|d| d.versions.len() - 1).sum(),
-        heaviest: weights.iter().find(|w| w.kind != DepKind::Dev).map(|weight| {
-            let package = &graph.packages[weight.package];
-            Heaviest {
-                name: package.name.clone(),
-                version: package.version.clone(),
-                transitive_crates: weight.transitive.len(),
-                exclusive_crates: weight.exclusive.len(),
-            }
-        }),
+        heaviest: weights
+            .iter()
+            .find(|w| w.kind != DepKind::Dev)
+            .map(|weight| {
+                let package = &graph.packages[weight.package];
+                Heaviest {
+                    name: package.name.clone(),
+                    version: package.version.clone(),
+                    transitive_crates: weight.transitive.len(),
+                    exclusive_crates: weight.exclusive.len(),
+                }
+            }),
     }
 }
 
@@ -264,7 +298,11 @@ fn analyze(
     let mut duplicates = graph.duplicates();
     let total = |duplicate: &Duplicate| -> u64 {
         sizes.as_ref().map_or(0, |sizes| {
-            duplicate.versions.iter().map(|v| sizes.packages[v.package]).sum::<u64>()
+            duplicate
+                .versions
+                .iter()
+                .map(|v| sizes.packages[v.package])
+                .sum::<u64>()
                 + sizes.by_name.get(&duplicate.name).copied().unwrap_or(0)
         })
     };
@@ -302,7 +340,11 @@ fn analyze(
         .map(|package| Heavy {
             package,
             bytes: sizes.as_ref().map(|sizes| {
-                let own = if graph.packages[package].proc_macro { sizes.libraries[package] } else { 0 };
+                let own = if graph.packages[package].proc_macro {
+                    sizes.libraries[package]
+                } else {
+                    0
+                };
                 own + sizes.build_scripts[package]
             }),
             dependencies: graph.compile_time_dependencies(package).len(),
@@ -314,7 +356,11 @@ fn analyze(
             .cmp(&b.dev_only)
             .then_with(|| b.bytes.cmp(&a.bytes))
             .then_with(|| b.dependencies.cmp(&a.dependencies))
-            .then_with(|| graph.packages[a.package].name.cmp(&graph.packages[b.package].name))
+            .then_with(|| {
+                graph.packages[a.package]
+                    .name
+                    .cmp(&graph.packages[b.package].name)
+            })
     });
 
     let mut splits: Vec<Split> = (0..graph.packages.len())
@@ -330,9 +376,11 @@ fn analyze(
         })
         .collect();
     splits.sort_by(|a, b| {
-        b.bytes
-            .cmp(&a.bytes)
-            .then_with(|| graph.packages[a.package].name.cmp(&graph.packages[b.package].name))
+        b.bytes.cmp(&a.bytes).then_with(|| {
+            graph.packages[a.package]
+                .name
+                .cmp(&graph.packages[b.package].name)
+        })
     });
     Analysis {
         graph,
@@ -349,7 +397,10 @@ fn analyze(
 }
 
 fn bytes_of(sizes: &Sizes, packages: &[usize]) -> u64 {
-    packages.iter().map(|&package| sizes.packages[package]).sum()
+    packages
+        .iter()
+        .map(|&package| sizes.packages[package])
+        .sum()
 }
 
 /// Sorts by exclusive bytes when sizes are known, then by exclusive and transitive crate counts.
@@ -362,9 +413,11 @@ fn rank_weights(graph: &Graph, weights: &mut [Weight], sizes: Option<&Sizes>) {
         )
     };
     weights.sort_by(|a, b| {
-        key(b)
-            .cmp(&key(a))
-            .then_with(|| graph.packages[a.package].name.cmp(&graph.packages[b.package].name))
+        key(b).cmp(&key(a)).then_with(|| {
+            graph.packages[a.package]
+                .name
+                .cmp(&graph.packages[b.package].name)
+        })
     });
 }
 
@@ -420,17 +473,32 @@ mod tests {
             origin: Origin::Host,
             more: Vec::new(),
         };
-        let analysis = analyze(graph(), platform, true, None, Vec::new(), &IndexCache::default());
+        let analysis = analyze(
+            graph(),
+            platform,
+            true,
+            None,
+            Vec::new(),
+            &IndexCache::default(),
+        );
         let text = output::render(&analysis, 1, false);
         assert_eq!(
             text.lines().next(),
-            Some("1 crate compiled in several versions, heaviest dependency: big (3 crates, 3 only it needs)")
+            Some(
+                "1 crate compiled in several versions, heaviest dependency: big (3 crates, 3 only it needs)"
+            )
         );
         assert!(text.contains("app -> big -> leaf 1.0.0"), "{text}");
-        assert!(text.contains("held back by big, check for a newer release"), "{text}");
+        assert!(
+            text.contains("held back by big, check for a newer release"),
+            "{text}"
+        );
         assert!(text.contains("and 2 more dependencies"), "{text}");
         assert!(text.contains("derive_macros 1.0.0  proc macro"), "{text}");
-        assert!(text.contains("aarch64-apple-darwin are counted (the host"), "{text}");
+        assert!(
+            text.contains("aarch64-apple-darwin are counted (the host"),
+            "{text}"
+        );
         assert!(!text.contains("SIZE"), "{text}");
 
         for line in text.lines() {
@@ -439,24 +507,51 @@ mod tests {
 
         let json = output::document(&analysis);
         assert_eq!(json["command"], "deps");
-        assert_eq!(json["duplicates"][0]["versions"][0]["fix"], "direct_dependency");
-        assert_eq!(json["duplicates"][0]["versions"][0]["upgrade"][0]["index_checked"], false);
+        assert_eq!(
+            json["duplicates"][0]["versions"][0]["fix"],
+            "direct_dependency"
+        );
+        assert_eq!(
+            json["duplicates"][0]["versions"][0]["upgrade"][0]["index_checked"],
+            false
+        );
         assert!(json["dependencies"][0]["exclusive_bytes"].is_null());
     }
 
     #[test]
     fn shows_feature_splits_without_sizes_and_the_fix_the_index_supports() {
         let mut graph = graph();
-        let leaf = graph.packages.iter().position(|p| p.name == "leaf" && p.version == "2.0.0").unwrap();
+        let leaf = graph
+            .packages
+            .iter()
+            .position(|p| p.name == "leaf" && p.version == "2.0.0")
+            .unwrap();
         graph.feature_sets[leaf] = 2;
         let platform = Platform {
             triple: None,
             origin: Origin::Option,
             more: Vec::new(),
         };
-        let mut analysis = analyze(graph, platform, true, None, Vec::new(), &IndexCache::default());
-        let old = analysis.graph.packages.iter().position(|p| p.name == "leaf" && p.version == "1.0.0").unwrap();
-        let big = analysis.graph.packages.iter().position(|p| p.name == "big").unwrap();
+        let mut analysis = analyze(
+            graph,
+            platform,
+            true,
+            None,
+            Vec::new(),
+            &IndexCache::default(),
+        );
+        let old = analysis
+            .graph
+            .packages
+            .iter()
+            .position(|p| p.name == "leaf" && p.version == "1.0.0")
+            .unwrap();
+        let big = analysis
+            .graph
+            .packages
+            .iter()
+            .position(|p| p.name == "big")
+            .unwrap();
         let mut fix = |release: Release| {
             analysis.releases.insert((big, old), release);
             output::render(&analysis, 10, false)
@@ -465,12 +560,18 @@ mod tests {
         assert!(text.contains("leaf 2.0.0             2"), "{text}");
         assert!(text.contains("`cargo update -p big` to 1.4.0"), "{text}");
         let text = fix(Release::Upgrade("2.1.0".to_owned()));
-        assert!(text.contains("upgrade big to 2.1.0 in Cargo.toml"), "{text}");
+        assert!(
+            text.contains("upgrade big to 2.1.0 in Cargo.toml"),
+            "{text}"
+        );
         let text = fix(Release::StillNeeds {
             release: "1.9.0".to_owned(),
             requirement: "^1".to_owned(),
         });
-        assert!(text.contains("held back by big, its newest release 1.9.0 still needs leaf ^1"), "{text}");
+        assert!(
+            text.contains("held back by big, its newest release 1.9.0 still needs leaf ^1"),
+            "{text}"
+        );
         let json = output::document(&analysis);
         let upgrade = &json["duplicates"][0]["versions"][0]["upgrade"][0];
         assert_eq!(upgrade["action"], "held_back");

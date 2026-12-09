@@ -119,7 +119,11 @@ mod tests {
 ";
         let tree = Tree::parse(output);
         let name = |index: usize| tree.packages[index].name.as_str();
-        let edges: Vec<(&str, &str)> = tree.edges.iter().map(|&(a, b)| (name(a), name(b))).collect();
+        let edges: Vec<(&str, &str)> = tree
+            .edges
+            .iter()
+            .map(|&(a, b)| (name(a), name(b)))
+            .collect();
         assert_eq!(
             edges,
             [
@@ -136,13 +140,30 @@ mod tests {
         );
         let roots: Vec<&str> = tree.roots.iter().map(|&r| name(r)).collect();
         assert_eq!(roots, ["app", "util"]);
-        let serde = tree.packages.iter().position(|p| p.name == "serde").unwrap();
-        assert_eq!(tree.features[serde].len(), 2, "two feature sets: {:?}", tree.features[serde]);
-        let derive = tree.packages.iter().position(|p| p.name == "serde_derive").unwrap();
+        let serde = tree
+            .packages
+            .iter()
+            .position(|p| p.name == "serde")
+            .unwrap();
+        assert_eq!(
+            tree.features[serde].len(),
+            2,
+            "two feature sets: {:?}",
+            tree.features[serde]
+        );
+        let derive = tree
+            .packages
+            .iter()
+            .position(|p| p.name == "serde_derive")
+            .unwrap();
         assert!(tree.proc_macros.contains(&derive));
         let bs = tree.packages.iter().find(|p| p.name == "bs").unwrap();
         assert_eq!(bs.source, "https://example.com/bs?branch=main#0123abcd");
-        assert!(tree.packages.iter().any(|p| p.name == "util" && p.source == "/work/a|b/util"));
+        assert!(
+            tree.packages
+                .iter()
+                .any(|p| p.name == "util" && p.source == "/work/a|b/util")
+        );
         assert_eq!(tree.packages[0].source, "/work/app");
     }
 }

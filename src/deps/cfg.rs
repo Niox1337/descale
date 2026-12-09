@@ -41,7 +41,10 @@ impl TargetCfg {
             .map(str::trim)
             .filter(|line| !line.is_empty())
             .map(|line| match line.split_once('=') {
-                Some((key, value)) => (key.trim().to_owned(), Some(value.trim().trim_matches('"').to_owned())),
+                Some((key, value)) => (
+                    key.trim().to_owned(),
+                    Some(value.trim().trim_matches('"').to_owned()),
+                ),
                 None => (line.to_owned(), None),
             })
             .collect();
@@ -175,6 +178,9 @@ mod tests {
         assert!(!cfg.matches(r#"cfg(any(target_os = "windows", target_os = "macos"))"#));
         assert!(!cfg.matches("cfg(any())"), "an empty any() never applies");
         assert!(cfg.matches("cfg(all())"));
-        assert!(cfg.matches("cfg(all(unix,"), "a malformed condition applies");
+        assert!(
+            cfg.matches("cfg(all(unix,"),
+            "a malformed condition applies"
+        );
     }
 }

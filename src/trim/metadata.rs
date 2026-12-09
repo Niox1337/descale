@@ -94,13 +94,20 @@ pub fn load(dir: &Path) -> Result<Metadata, Error> {
     let root = workspace_root(dir)?;
     let backup = Backup::new(&[root.join("Cargo.lock")])?;
     let mut offline = true;
-    let mut output = cargo(dir).args(["metadata", "--format-version", "1", "--offline"]).output();
+    let mut output = cargo(dir)
+        .args(["metadata", "--format-version", "1", "--offline"])
+        .output();
     if !output.as_ref().is_ok_and(|output| output.status.success()) {
         offline = false;
-        output = cargo(dir).args(["metadata", "--format-version", "1"]).output();
+        output = cargo(dir)
+            .args(["metadata", "--format-version", "1"])
+            .output();
     }
     backup.restore()?;
-    let output = output.map_err(|source| Error::Io { context: "failed to run cargo".to_owned(), source })?;
+    let output = output.map_err(|source| Error::Io {
+        context: "failed to run cargo".to_owned(),
+        source,
+    })?;
     if !output.status.success() {
         return Err(cargo_error(&output.stderr, "cargo metadata failed"));
     }
@@ -123,8 +130,15 @@ pub fn cargo_error(stderr: &[u8], fallback: &str) -> Error {
 
 pub fn first_error(stderr: &[u8]) -> Option<String> {
     let stderr = String::from_utf8_lossy(stderr);
-    let lines = || stderr.lines().map(str::trim).filter(|line| !line.is_empty());
-    let line = lines().find(|line| line.starts_with("error")).or_else(|| lines().last())?;
+    let lines = || {
+        stderr
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+    };
+    let line = lines()
+        .find(|line| line.starts_with("error"))
+        .or_else(|| lines().next_back())?;
     Some(line.strip_prefix("error: ").unwrap_or(line).to_owned())
 }
 
@@ -132,21 +146,38 @@ pub fn workspace_root(dir: &Path) -> Result<PathBuf, Error> {
     let output = cargo(dir)
         .args(["locate-project", "--workspace", "--message-format", "plain"])
         .output()
-        .map_err(|source| Error::Io { context: "failed to run cargo".to_owned(), source })?;
+        .map_err(|source| Error::Io {
+            context: "failed to run cargo".to_owned(),
+            source,
+        })?;
     if !output.status.success() {
-        return Err(cargo_error(&output.stderr, "cargo could not find a workspace"));
+        return Err(cargo_error(
+            &output.stderr,
+            "cargo could not find a workspace",
+        ));
     }
     let manifest = PathBuf::from(String::from_utf8_lossy(&output.stdout).trim());
     Ok(manifest.parent().unwrap_or(dir).to_path_buf())
 }
 
 pub fn parse(json: &[u8]) -> Result<Metadata, Error> {
-    let value: Value =
-        serde_json::from_slice(json).map_err(|err| Error::Cargo(format!("unreadable cargo metadata output: {err}")))?;
-    let text = |value: &Value, key: &str| value.get(key).and_then(Value::as_str).unwrap_or("").to_owned();
+    let value: Value = serde_json::from_slice(json)
+        .map_err(|err| Error::Cargo(format!("unreadable cargo metadata output: {err}")))?;
+    let text = |value: &Value, key: &str| {
+        value
+            .get(key)
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned()
+    };
     let mut packages = Vec::new();
     let mut index = HashMap::new();
-    for package in value.get("packages").and_then(Value::as_array).into_iter().flatten() {
+    for package in value
+        .get("packages")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
         let features = package
             .get("features")
             .and_then(Value::as_object)
@@ -164,13 +195,22 @@ pub fn parse(json: &[u8]) -> Result<Metadata, Error> {
             .flatten()
             .map(|dep| {
                 let name = text(dep, "name");
-                let key = dep.get("rename").and_then(Value::as_str).map_or_else(|| name.clone(), str::to_owned);
+                let key = dep
+                    .get("rename")
+                    .and_then(Value::as_str)
+                    .map_or_else(|| name.clone(), str::to_owned);
                 Decl {
                     package: name,
                     key,
                     kind: Kind::parse(dep.get("kind").and_then(Value::as_str)),
-                    optional: dep.get("optional").and_then(Value::as_bool).unwrap_or(false),
-                    default_features: dep.get("uses_default_features").and_then(Value::as_bool).unwrap_or(true),
+                    optional: dep
+                        .get("optional")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false),
+                    default_features: dep
+                        .get("uses_default_features")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(true),
                     features: dep.get("features").map(strings).unwrap_or_default(),
                     target: dep.get("target").and_then(Value::as_str).map(str::to_owned),
                 }
@@ -178,13 +218,23 @@ pub fn parse(json: &[u8]) -> Result<Metadata, Error> {
             .collect();
         let mut lib = None;
         let mut build_script = None;
-        for target in package.get("targets").and_then(Value::as_array).into_iter().flatten() {
+        for target in package
+            .get("targets")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
             let kinds = target.get("kind").map(strings).unwrap_or_default();
             let path = PathBuf::from(text(target, "src_path"));
             if kinds.iter().any(|kind| kind == "custom-build") {
                 build_script = Some(path);
             } else if lib.is_none()
-                && kinds.iter().any(|kind| matches!(kind.as_str(), "lib" | "rlib" | "proc-macro" | "dylib" | "cdylib" | "staticlib"))
+                && kinds.iter().any(|kind| {
+                    matches!(
+                        kind.as_str(),
+                        "lib" | "rlib" | "proc-macro" | "dylib" | "cdylib" | "staticlib"
+                    )
+                })
             {
                 lib = Some((text(target, "name").replace('-', "_"), path));
             }
@@ -210,10 +260,22 @@ pub fn parse(json: &[u8]) -> Result<Metadata, Error> {
         .collect();
     let mut deps = HashMap::new();
     let mut node_features = HashMap::new();
-    let nodes = value.get("resolve").and_then(|resolve| resolve.get("nodes")).and_then(Value::as_array);
+    let nodes = value
+        .get("resolve")
+        .and_then(|resolve| resolve.get("nodes"))
+        .and_then(Value::as_array);
     for node in nodes.into_iter().flatten() {
-        let Some(&pkg) = index.get(&text(node, "id")) else { continue };
-        node_features.insert(pkg, node.get("features").map(strings).unwrap_or_default().into_iter().collect());
+        let Some(&pkg) = index.get(&text(node, "id")) else {
+            continue;
+        };
+        node_features.insert(
+            pkg,
+            node.get("features")
+                .map(strings)
+                .unwrap_or_default()
+                .into_iter()
+                .collect(),
+        );
         let list = node
             .get("deps")
             .and_then(Value::as_array)
@@ -221,7 +283,11 @@ pub fn parse(json: &[u8]) -> Result<Metadata, Error> {
             .flatten()
             .filter_map(|dep| {
                 let target = *index.get(&text(dep, "pkg"))?;
-                let entries = dep.get("dep_kinds").and_then(Value::as_array).cloned().unwrap_or_default();
+                let entries = dep
+                    .get("dep_kinds")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default();
                 let (kinds, targets) = if entries.is_empty() {
                     (vec![Kind::Normal], vec![None])
                 } else {
@@ -230,18 +296,27 @@ pub fn parse(json: &[u8]) -> Result<Metadata, Error> {
                         .map(|kind| {
                             (
                                 Kind::parse(kind.get("kind").and_then(Value::as_str)),
-                                kind.get("target").and_then(Value::as_str).map(str::to_owned),
+                                kind.get("target")
+                                    .and_then(Value::as_str)
+                                    .map(str::to_owned),
                             )
                         })
                         .unzip()
                 };
-                Some(NodeDep { pkg: target, name: text(dep, "name"), kinds, targets })
+                Some(NodeDep {
+                    pkg: target,
+                    name: text(dep, "name"),
+                    kinds,
+                    targets,
+                })
             })
             .collect();
         deps.insert(pkg, list);
     }
     if nodes.is_none() {
-        return Err(Error::Cargo("cargo metadata reported no dependency graph".to_owned()));
+        return Err(Error::Cargo(
+            "cargo metadata reported no dependency graph".to_owned(),
+        ));
     }
     Ok(Metadata {
         root: PathBuf::from(text(&value, "workspace_root")),
@@ -286,21 +361,34 @@ pub struct Simulation {
 /// platforms are left out.
 // shortcut: features are unified across build kinds like resolver 1 does, upgrade to separate
 // build and normal resolution if estimates prove too high for resolver 2 workspaces.
-pub fn simulate(meta: &Metadata, member_decls: &HashMap<usize, Vec<Decl>>, host: Option<&Host>) -> Simulation {
+pub fn simulate(
+    meta: &Metadata,
+    member_decls: &HashMap<usize, Vec<Decl>>,
+    host: Option<&Host>,
+) -> Simulation {
     let on_host = |target: &Option<String>| match (target, host) {
         (Some(platform), Some(host)) => host.matches(platform),
         _ => true,
     };
     let decls_of = |pkg: usize| -> &[Decl] {
-        member_decls.get(&pkg).map_or(meta.packages[pkg].decls.as_slice(), Vec::as_slice)
+        member_decls
+            .get(&pkg)
+            .map_or(meta.packages[pkg].decls.as_slice(), Vec::as_slice)
     };
     let mut requested: HashMap<usize, BTreeSet<String>> = meta
         .members
         .iter()
-        .map(|&member| (member, meta.node_features.get(&member).cloned().unwrap_or_default()))
+        .map(|&member| {
+            (
+                member,
+                meta.node_features.get(&member).cloned().unwrap_or_default(),
+            )
+        })
         .collect();
     let mut active: BTreeSet<usize> = meta.members.clone();
-    let edges = |pkg: usize, requested: &HashMap<usize, BTreeSet<String>>| -> Vec<(usize, BTreeSet<String>)> {
+    let edges = |pkg: usize,
+                 requested: &HashMap<usize, BTreeSet<String>>|
+     -> Vec<(usize, BTreeSet<String>)> {
         let empty = BTreeSet::new();
         let own = requested.get(&pkg).unwrap_or(&empty);
         let expansion = expand(&meta.packages[pkg].features, own.iter().map(String::as_str));
@@ -312,7 +400,10 @@ pub fn simulate(meta: &Metadata, member_decls: &HashMap<usize, Vec<Decl>>, host:
             }
             let mut on = false;
             let mut request = BTreeSet::new();
-            for decl in decls_of(pkg).iter().filter(|decl| matches(meta, decl, dep) && on_host(&decl.target)) {
+            for decl in decls_of(pkg)
+                .iter()
+                .filter(|decl| matches(meta, decl, dep) && on_host(&decl.target))
+            {
                 if decl.kind == Kind::Dev && !member {
                     continue;
                 }
@@ -354,10 +445,15 @@ pub fn simulate(meta: &Metadata, member_decls: &HashMap<usize, Vec<Decl>>, host:
     let mut simulation = Simulation::default();
     for &pkg in &active {
         for (target, request) in edges(pkg, &requested) {
-            simulation.requests.entry(target).or_default().push((pkg, request));
+            simulation
+                .requests
+                .entry(target)
+                .or_default()
+                .push((pkg, request));
         }
         let own = requested.get(&pkg).cloned().unwrap_or_default();
-        let features = expand(&meta.packages[pkg].features, own.iter().map(String::as_str)).features;
+        let features =
+            expand(&meta.packages[pkg].features, own.iter().map(String::as_str)).features;
         simulation.features.insert(pkg, features);
     }
     simulation.active = active;
@@ -431,13 +527,26 @@ mod tests {
 
         let trimmed = HashMap::from([(app, vec![decl("big", &["rt"]), decl("other", &[])])]);
         let after = simulate(&meta, &trimmed, None);
-        let dropped: BTreeSet<String> = baseline.active.difference(&after.active).map(|&pkg| meta.label(pkg)).collect();
-        assert_eq!(dropped, BTreeSet::from(["extra 1.0.0".to_owned(), "leaf 1.0.0".to_owned()]));
+        let dropped: BTreeSet<String> = baseline
+            .active
+            .difference(&after.active)
+            .map(|&pkg| meta.label(pkg))
+            .collect();
+        assert_eq!(
+            dropped,
+            BTreeSet::from(["extra 1.0.0".to_owned(), "leaf 1.0.0".to_owned()])
+        );
         let requesters: Vec<usize> = after.requests[&1].iter().map(|(from, _)| *from).collect();
         assert_eq!(requesters, [0, 4]);
 
-        let unix = crate::trim::platform::Host { triple: "aarch64-apple-darwin".into(), cfg: vec![("unix".into(), None)] };
+        let unix = crate::trim::platform::Host {
+            triple: "aarch64-apple-darwin".into(),
+            cfg: vec![("unix".into(), None)],
+        };
         let on_unix = simulate(&meta, &HashMap::new(), Some(&unix));
-        assert!(!on_unix.active.contains(&4), "the edge to `other` only exists on windows");
+        assert!(
+            !on_unix.active.contains(&4),
+            "the edge to `other` only exists on windows"
+        );
     }
 }

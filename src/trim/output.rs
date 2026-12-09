@@ -24,7 +24,10 @@ fn plural(count: usize, one: &str, many: &str) -> String {
 }
 
 fn on_target(analysis: &Analysis) -> String {
-    analysis.target.as_ref().map_or_else(String::new, |target| format!(" on {target}"))
+    analysis
+        .target
+        .as_ref()
+        .map_or_else(String::new, |target| format!(" on {target}"))
 }
 
 fn headline(analysis: &Analysis) -> String {
@@ -54,16 +57,26 @@ fn capped(items: &[String]) -> String {
     text
 }
 
-fn location(meta: &Metadata, analysis: &Analysis, proposal: &Proposal, home: Option<&Path>) -> String {
+fn location(
+    meta: &Metadata,
+    analysis: &Analysis,
+    proposal: &Proposal,
+    home: Option<&Path>,
+) -> String {
     let site = &analysis.sites[proposal.site];
-    let path = site.manifest.strip_prefix(&meta.root).map_or_else(|_| display_path(&site.manifest, home), |relative| {
-        relative.display().to_string()
-    });
+    let path = site.manifest.strip_prefix(&meta.root).map_or_else(
+        |_| display_path(&site.manifest, home),
+        |relative| relative.display().to_string(),
+    );
     format!("{path}:{} {}", site.line, site.table_label())
 }
 
 fn users(meta: &Metadata, proposal: &Proposal) -> String {
-    let names: Vec<&str> = proposal.users.iter().map(|&member| meta.packages[member].name.as_str()).collect();
+    let names: Vec<&str> = proposal
+        .users
+        .iter()
+        .map(|&member| meta.packages[member].name.as_str())
+        .collect();
     names.join(", ")
 }
 
@@ -73,7 +86,12 @@ const LABEL: usize = 10;
 /// Writes `lines` after `label`, indenting continuation lines to the same column.
 fn lines(out: &mut String, label: &str, lines: &[String]) {
     for (index, line) in lines.iter().enumerate() {
-        let _ = writeln!(out, "  {:<LABEL$} {}", if index == 0 { label } else { "" }, line.trim_end());
+        let _ = writeln!(
+            out,
+            "  {:<LABEL$} {}",
+            if index == 0 { label } else { "" },
+            line.trim_end()
+        );
     }
 }
 
@@ -84,36 +102,70 @@ fn field(out: &mut String, label: &str, text: &str) {
 /// A highlighted `note` line, padded outside the color codes.
 fn note(out: &mut String, styles: &Styles, text: &str) {
     let label = "note";
-    let _ = writeln!(out, "  {}{} {text}", styles.paint(styles.warn, label), " ".repeat(LABEL - label.len()));
+    let _ = writeln!(
+        out,
+        "  {}{} {text}",
+        styles.paint(styles.warn, label),
+        " ".repeat(LABEL - label.len())
+    );
 }
 
 /// Removed features with presets and switches of optional dependencies left out, since they
 /// have no effect of their own.
-fn removed_features(meta: &Metadata, proposal: &Proposal, removed: &std::collections::BTreeSet<String>) -> Vec<String> {
+fn removed_features(
+    meta: &Metadata,
+    proposal: &Proposal,
+    removed: &std::collections::BTreeSet<String>,
+) -> Vec<String> {
     let table = &meta.packages[proposal.pkg].features;
-    let own: Vec<String> =
-        removed.iter().filter(|feature| !features::is_structural_switch(table, &proposal.statuses, feature)).cloned().collect();
+    let own: Vec<String> = removed
+        .iter()
+        .filter(|feature| !features::is_structural_switch(table, &proposal.statuses, feature))
+        .cloned()
+        .collect();
     if !own.is_empty() {
         return own;
     }
     // Only switches of optional dependencies go, so name them.
-    removed.iter().filter(|feature| !features::is_pure_preset(table, &proposal.statuses, feature)).cloned().collect()
+    removed
+        .iter()
+        .filter(|feature| !features::is_pure_preset(table, &proposal.statuses, feature))
+        .cloned()
+        .collect()
 }
 
 fn presets(meta: &Metadata, proposal: &Proposal) -> Vec<String> {
     let table = &meta.packages[proposal.pkg].features;
-    proposal.plan.removed.iter().filter(|feature| features::is_pure_preset(table, &proposal.statuses, feature)).cloned().collect()
+    proposal
+        .plan
+        .removed
+        .iter()
+        .filter(|feature| features::is_pure_preset(table, &proposal.statuses, feature))
+        .cloned()
+        .collect()
 }
 
 fn crate_list(crates: &[String]) -> String {
-    let mut text = crates.iter().take(LISTED_CRATES).cloned().collect::<Vec<_>>().join(", ");
+    let mut text = crates
+        .iter()
+        .take(LISTED_CRATES)
+        .cloned()
+        .collect::<Vec<_>>()
+        .join(", ");
     if crates.len() > LISTED_CRATES {
         let _ = write!(text, " and {} more", crates.len() - LISTED_CRATES);
     }
     text
 }
 
-fn proposal_text(out: &mut String, meta: &Metadata, analysis: &Analysis, proposal: &Proposal, home: Option<&Path>, styles: &Styles) {
+fn proposal_text(
+    out: &mut String,
+    meta: &Metadata,
+    analysis: &Analysis,
+    proposal: &Proposal,
+    home: Option<&Path>,
+    styles: &Styles,
+) {
     let package = &meta.packages[proposal.pkg];
     let title = format!("{} {}", package.name, package.version);
     let _ = writeln!(
@@ -135,7 +187,10 @@ fn proposal_text(out: &mut String, meta: &Metadata, analysis: &Analysis, proposa
         .statuses
         .iter()
         .filter_map(|(feature, status)| match status {
-            Status::Used(items) => Some(format!("{feature} ({})", items.iter().take(2).cloned().collect::<Vec<_>>().join(", "))),
+            Status::Used(items) => Some(format!(
+                "{feature} ({})",
+                items.iter().take(2).cloned().collect::<Vec<_>>().join(", ")
+            )),
             _ => None,
         })
         .collect();
@@ -144,7 +199,11 @@ fn proposal_text(out: &mut String, meta: &Metadata, analysis: &Analysis, proposa
     }
     // Features turned on by a used feature need no explanation of their own.
     let table = &meta.packages[proposal.pkg].features;
-    let used_features = proposal.statuses.iter().filter(|(_, status)| matches!(status, Status::Used(_))).map(|(f, _)| f.as_str());
+    let used_features = proposal
+        .statuses
+        .iter()
+        .filter(|(_, status)| matches!(status, Status::Used(_)))
+        .map(|(f, _)| f.as_str());
     let mut implied = features::expand(table, used_features.clone()).features;
     for feature in used_features {
         implied.remove(feature);
@@ -154,29 +213,58 @@ fn proposal_text(out: &mut String, meta: &Metadata, analysis: &Analysis, proposa
         .iter()
         .filter(|(feature, _)| proposal.plan.kept.contains(*feature))
         .filter(|(feature, _)| !implied.contains(*feature) && *feature != "default")
-        .filter_map(|(feature, status)| status.kept_reason().map(|reason| format!("{feature} ({reason})")))
+        .filter_map(|(feature, status)| {
+            status
+                .kept_reason()
+                .map(|reason| format!("{feature} ({reason})"))
+        })
         .collect();
     if !unknown.is_empty() {
         field(out, "keeps", &capped(&unknown));
     }
-    field(out, "drops", &format!("{}: {}", plural(proposal.dropped.len(), "crate", "crates"), crate_list(&proposal.dropped)));
-    field(out, "confidence", &format!("{}, {}", proposal.confidence.label(), confidence_reason(proposal)));
+    field(
+        out,
+        "drops",
+        &format!(
+            "{}: {}",
+            plural(proposal.dropped.len(), "crate", "crates"),
+            crate_list(&proposal.dropped)
+        ),
+    );
+    field(
+        out,
+        "confidence",
+        &format!(
+            "{}, {}",
+            proposal.confidence.label(),
+            confidence_reason(proposal)
+        ),
+    );
     let forced = removed_features(meta, proposal, &proposal.forced);
     if !forced.is_empty() {
         note(
             out,
             styles,
-            &format!("also keeps {} because other declarations enable it in the same build", capped(&forced)),
+            &format!(
+                "also keeps {} because other declarations enable it in the same build",
+                capped(&forced)
+            ),
         );
     }
     if proposal.foreign_platform.is_some() {
-        note(out, styles, "--fix leaves it alone because it cannot verify it here");
+        note(
+            out,
+            styles,
+            "--fix leaves it alone because it cannot verify it here",
+        );
     }
 }
 
 fn confidence_reason(proposal: &Proposal) -> String {
     match proposal.confidence {
-        features::Confidence::High => "the removed features only gate public items the code never names".to_owned(),
+        features::Confidence::High => {
+            "the removed features only gate public items the code never names".to_owned()
+        }
         features::Confidence::Medium => proposal.doubts.join(", and "),
     }
 }
@@ -191,7 +279,11 @@ fn minor(out: &mut String, meta: &Metadata, analysis: &Analysis) {
         .iter()
         .map(|proposal| {
             let removed = removed_features(meta, proposal, &proposal.plan.removed);
-            format!("{} ({})", analysis.sites[proposal.site].key, removed.join(", "))
+            format!(
+                "{} ({})",
+                analysis.sites[proposal.site].key,
+                removed.join(", ")
+            )
         })
         .collect();
     let _ = writeln!(
@@ -218,7 +310,11 @@ pub fn text(meta: &Metadata, analysis: &Analysis, home: Option<&Path>, color: bo
         skipped(&mut out, analysis);
         return out;
     }
-    let _ = writeln!(out, "{}", styles.paint(styles.headline, &headline(analysis)));
+    let _ = writeln!(
+        out,
+        "{}",
+        styles.paint(styles.headline, &headline(analysis))
+    );
     for proposal in analysis.proposals.iter().take(SHOWN_PROPOSALS) {
         out.push('\n');
         proposal_text(&mut out, meta, analysis, proposal, home, &styles);
@@ -226,9 +322,20 @@ pub fn text(meta: &Metadata, analysis: &Analysis, home: Option<&Path>, color: bo
     if analysis.proposals.len() > SHOWN_PROPOSALS {
         let rest: Vec<String> = analysis.proposals[SHOWN_PROPOSALS..]
             .iter()
-            .map(|proposal| format!("{} ({})", analysis.sites[proposal.site].key, plural(proposal.dropped.len(), "crate", "crates")))
+            .map(|proposal| {
+                format!(
+                    "{} ({})",
+                    analysis.sites[proposal.site].key,
+                    plural(proposal.dropped.len(), "crate", "crates")
+                )
+            })
             .collect();
-        let _ = writeln!(out, "\n{} more, with --json for details: {}", rest.len(), capped(&rest));
+        let _ = writeln!(
+            out,
+            "\n{} more, with --json for details: {}",
+            rest.len(),
+            capped(&rest)
+        );
     }
     minor(&mut out, meta, analysis);
     skipped(&mut out, analysis);
@@ -246,11 +353,21 @@ fn skipped(out: &mut String, analysis: &Analysis) {
 }
 
 /// Renders the result of `--fix`.
-pub fn fix_text(meta: &Metadata, analysis: &Analysis, report: &Report, home: Option<&Path>, color: bool) -> String {
+pub fn fix_text(
+    meta: &Metadata,
+    analysis: &Analysis,
+    report: &Report,
+    home: Option<&Path>,
+    color: bool,
+) -> String {
     let styles = Styles::new(color);
     let mut out = String::new();
     if report.outcomes.is_empty() {
-        let _ = writeln!(out, "{}", styles.paint(styles.headline, "Nothing to trim, no manifest was changed"));
+        let _ = writeln!(
+            out,
+            "{}",
+            styles.paint(styles.headline, "Nothing to trim, no manifest was changed")
+        );
         minor(&mut out, meta, analysis);
         return out;
     }
@@ -259,32 +376,59 @@ pub fn fix_text(meta: &Metadata, analysis: &Analysis, report: &Report, home: Opt
         .iter()
         .filter(|outcome| matches!(outcome.status, fix::Status::Applied | fix::Status::Partial))
         .count();
-    let attempted = report.outcomes.iter().filter(|outcome| !matches!(outcome.status, fix::Status::Held | fix::Status::Skipped)).count();
-    let headline = format!("Trimmed {} of {}", applied, plural(attempted, "dependency", "dependencies"));
+    let attempted = report
+        .outcomes
+        .iter()
+        .filter(|outcome| !matches!(outcome.status, fix::Status::Held | fix::Status::Skipped))
+        .count();
+    let headline = format!(
+        "Trimmed {} of {}",
+        applied,
+        plural(attempted, "dependency", "dependencies")
+    );
     let _ = writeln!(out, "{}", styles.paint(styles.headline, &headline));
     if let Some(targets) = &report.targets {
         let _ = writeln!(out, "  Verified {targets}");
     }
     if report.lock_refreshed {
-        let _ = writeln!(out, "  Cargo.lock was out of date, cargo updated it while checking the unchanged workspace");
+        let _ = writeln!(
+            out,
+            "  Cargo.lock was out of date, cargo updated it while checking the unchanged workspace"
+        );
     }
     let names = |status: fix::Status| -> Vec<String> {
         report
             .outcomes
             .iter()
             .filter(|outcome| outcome.status == status)
-            .map(|outcome| analysis.sites[analysis.proposals[outcome.proposal].site].key.clone())
+            .map(|outcome| {
+                analysis.sites[analysis.proposals[outcome.proposal].site]
+                    .key
+                    .clone()
+            })
             .collect()
     };
     let held = names(fix::Status::Held);
     if !held.is_empty() {
-        let _ = writeln!(out, "  Not applied, medium confidence: {}. Pass --apply-medium to apply them after the same verification", capped(&held));
+        let _ = writeln!(
+            out,
+            "  Not applied, medium confidence: {}. Pass --apply-medium to apply them after the same verification",
+            capped(&held)
+        );
     }
     let skipped = names(fix::Status::Skipped);
     if !skipped.is_empty() {
-        let _ = writeln!(out, "  Not applied, only compiled for platforms this machine does not build: {}", capped(&skipped));
+        let _ = writeln!(
+            out,
+            "  Not applied, only compiled for platforms this machine does not build: {}",
+            capped(&skipped)
+        );
     }
-    for outcome in report.outcomes.iter().filter(|outcome| !matches!(outcome.status, fix::Status::Held | fix::Status::Skipped)) {
+    for outcome in report
+        .outcomes
+        .iter()
+        .filter(|outcome| !matches!(outcome.status, fix::Status::Held | fix::Status::Skipped))
+    {
         let proposal = &analysis.proposals[outcome.proposal];
         let package = &meta.packages[proposal.pkg];
         out.push('\n');
@@ -300,13 +444,27 @@ pub fn fix_text(meta: &Metadata, analysis: &Analysis, report: &Report, home: Opt
         if matches!(outcome.status, fix::Status::Applied | fix::Status::Partial) {
             lines(&mut out, "before", &outcome.before);
             lines(&mut out, "after", &outcome.after);
-            field(&mut out, "removed", &removed_features(meta, proposal, &outcome.removed).join(", "));
+            field(
+                &mut out,
+                "removed",
+                &removed_features(meta, proposal, &outcome.removed).join(", "),
+            );
         }
         let restored = removed_features(meta, proposal, &outcome.restored);
         if !restored.is_empty() {
             let pronoun = if restored.len() == 1 { "it" } else { "them" };
-            let what = outcome.failure.as_ref().map_or("the build broke", |failure| failure.what.as_str());
-            note(&mut out, &styles, &format!("kept {} because {what} without {pronoun}", restored.join(", ")));
+            let what = outcome
+                .failure
+                .as_ref()
+                .map_or("the build broke", |failure| failure.what.as_str());
+            note(
+                &mut out,
+                &styles,
+                &format!(
+                    "kept {} because {what} without {pronoun}",
+                    restored.join(", ")
+                ),
+            );
         }
         if let Some(failure) = &outcome.failure {
             field(&mut out, "error", &failure.to_string());
@@ -348,7 +506,10 @@ pub fn fix_text(meta: &Metadata, analysis: &Analysis, report: &Report, home: Opt
 }
 
 fn relative(meta: &Metadata, path: &Path, home: Option<&Path>) -> String {
-    path.strip_prefix(&meta.root).map_or_else(|_| display_path(path, home), |relative| relative.display().to_string())
+    path.strip_prefix(&meta.root).map_or_else(
+        |_| display_path(path, home),
+        |relative| relative.display().to_string(),
+    )
 }
 
 fn proposal_json(meta: &Metadata, analysis: &Analysis, proposal: &Proposal) -> Value {

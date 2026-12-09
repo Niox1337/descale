@@ -141,7 +141,14 @@ mod tests {
     #[test]
     fn deps_shows_ten_rows_by_default() {
         let cli = Cli::try_parse_from(["descale", "deps"]).unwrap();
-        assert!(matches!(cli.command, Command::Deps { top: 10, target: None, profile: None }));
+        assert!(matches!(
+            cli.command,
+            Command::Deps {
+                top: 10,
+                target: None,
+                profile: None
+            }
+        ));
         assert!(Cli::try_parse_from(["descale", "deps", "--top", "0"]).is_err());
     }
 
@@ -181,10 +188,24 @@ mod tests {
         assert!(Cli::try_parse_from(["descale", "trim", "--allow-dirty"]).is_err());
         assert!(Cli::try_parse_from(["descale", "trim", "--run-tests"]).is_err());
         assert!(Cli::try_parse_from(["descale", "trim", "--apply-medium"]).is_err());
-        let cli = Cli::try_parse_from(["descale", "trim", "--fix", "--allow-dirty", "--run-tests", "--apply-medium"]).unwrap();
+        let cli = Cli::try_parse_from([
+            "descale",
+            "trim",
+            "--fix",
+            "--allow-dirty",
+            "--run-tests",
+            "--apply-medium",
+        ])
+        .unwrap();
         assert!(matches!(
             cli.command,
-            Command::Trim { fix: true, allow_dirty: true, run_tests: true, apply_medium: true, .. }
+            Command::Trim {
+                fix: true,
+                allow_dirty: true,
+                run_tests: true,
+                apply_medium: true,
+                ..
+            }
         ));
     }
 

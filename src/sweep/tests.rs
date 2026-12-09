@@ -22,7 +22,11 @@ fn write(root: &Path, relative: &str, text: &str) {
 }
 
 fn dep_info(root: &Path, relative: &str, source: &Path) {
-    write(root, relative, &format!("{}: {}\n", root.join(relative).display(), source.display()));
+    write(
+        root,
+        relative,
+        &format!("{}: {}\n", root.join(relative).display(), source.display()),
+    );
 }
 
 struct Fixture {
@@ -48,26 +52,79 @@ impl Fixture {
         write(&target, "debug/.cargo-lock", "");
         write(&target, "release/.cargo-lock", "");
 
-        dep_info(&target, &format!("debug/build/serde/{OLD}/out/serde-{OLD}.d"), &registry.join("serde-1.0.1/src/lib.rs"));
-        write(&target, &format!("debug/build/serde/{OLD}/out/libserde-{OLD}.rlib"), "old");
-        write(&target, &format!("debug/build/serde/{OLD}/fingerprint/lib-serde"), "0123456789abcdef");
-        dep_info(&target, &format!("debug/build/serde/{LIVE}/out/serde-{LIVE}.d"), &registry.join("serde-1.0.2/src/lib.rs"));
-        write(&target, &format!("debug/build/serde/{LIVE}/out/libserde-{LIVE}.rlib"), "live");
-        dep_info(&target, &format!("debug/build/app/{APP}/out/app-{APP}.d"), &worktree.join("src/lib.rs"));
+        dep_info(
+            &target,
+            &format!("debug/build/serde/{OLD}/out/serde-{OLD}.d"),
+            &registry.join("serde-1.0.1/src/lib.rs"),
+        );
+        write(
+            &target,
+            &format!("debug/build/serde/{OLD}/out/libserde-{OLD}.rlib"),
+            "old",
+        );
+        write(
+            &target,
+            &format!("debug/build/serde/{OLD}/fingerprint/lib-serde"),
+            "0123456789abcdef",
+        );
+        dep_info(
+            &target,
+            &format!("debug/build/serde/{LIVE}/out/serde-{LIVE}.d"),
+            &registry.join("serde-1.0.2/src/lib.rs"),
+        );
+        write(
+            &target,
+            &format!("debug/build/serde/{LIVE}/out/libserde-{LIVE}.rlib"),
+            "live",
+        );
+        dep_info(
+            &target,
+            &format!("debug/build/app/{APP}/out/app-{APP}.d"),
+            &worktree.join("src/lib.rs"),
+        );
         let checkout = base.join("home/.cargo/git/checkouts/gitdep-0123/abcdef0/src/lib.rs");
-        dep_info(&target, &format!("debug/build/gitdep/{GIT}/out/gitdep-{GIT}.d"), &checkout);
+        dep_info(
+            &target,
+            &format!("debug/build/gitdep/{GIT}/out/gitdep-{GIT}.d"),
+            &checkout,
+        );
 
-        write(&target, &format!("release/.fingerprint/itoa-{LEGACY}/lib-itoa"), "0123456789abcdef");
-        write(&target, &format!("release/.fingerprint/itoa-{LEGACY}/lib-itoa.json"), "{}");
-        write(&target, &format!("release/deps/libitoa-{LEGACY}.rlib"), "legacy");
-        dep_info(&target, &format!("release/deps/itoa-{LEGACY}.d"), &registry.join("itoa-0.9.0/src/lib.rs"));
+        write(
+            &target,
+            &format!("release/.fingerprint/itoa-{LEGACY}/lib-itoa"),
+            "0123456789abcdef",
+        );
+        write(
+            &target,
+            &format!("release/.fingerprint/itoa-{LEGACY}/lib-itoa.json"),
+            "{}",
+        );
+        write(
+            &target,
+            &format!("release/deps/libitoa-{LEGACY}.rlib"),
+            "legacy",
+        );
+        dep_info(
+            &target,
+            &format!("release/deps/itoa-{LEGACY}.d"),
+            &registry.join("itoa-0.9.0/src/lib.rs"),
+        );
 
-        write(&target, "debug/incremental/app-1abc/s-a0-1-svh/dep-graph.bin", "graph");
+        write(
+            &target,
+            "debug/incremental/app-1abc/s-a0-1-svh/dep-graph.bin",
+            "graph",
+        );
         write(&target, "debug/incremental/app-1abc/s-a0-1.lock", "");
         let old = SystemTime::now() - Duration::from_secs(30 * 86_400);
         for file in ["s-a0-1-svh/dep-graph.bin", "s-a0-1.lock"] {
             let path = target.join("debug/incremental/app-1abc").join(file);
-            File::options().write(true).open(path).unwrap().set_modified(old).unwrap();
+            File::options()
+                .write(true)
+                .open(path)
+                .unwrap()
+                .set_modified(old)
+                .unwrap();
         }
         Fixture {
             _temp: temp,
@@ -172,7 +229,9 @@ fn plans_stale_incremental_data_and_obsolete_dependency_builds() {
         .find(|item| matches!(&item.detail, Detail::Obsolete { krate, .. } if krate == "itoa"))
         .unwrap();
     assert_eq!(legacy.paths.len(), 3);
-    assert!(matches!(&legacy.detail, Detail::Obsolete { version, profile, .. } if version == "0.9.0" && profile == "release"));
+    assert!(
+        matches!(&legacy.detail, Detail::Obsolete { version, profile, .. } if version == "0.9.0" && profile == "release")
+    );
     assert_eq!(sweep.unknown_versions, 1);
     assert!(sweep.locked.is_empty() && sweep.obsolete_skipped.is_empty());
     assert!(sweep.items.iter().all(|item| item.bytes > 0));
@@ -189,13 +248,33 @@ fn removes_planned_items_and_keeps_everything_else() {
 
     execute(&mut sweep);
 
-    assert!(sweep.items.iter().all(|item| item.removed), "{:?}", sweep.items);
+    assert!(
+        sweep.items.iter().all(|item| item.removed),
+        "{:?}",
+        sweep.items
+    );
     assert!(!target.join(format!("debug/build/serde/{OLD}")).exists());
-    assert!(!target.join(format!("release/deps/libitoa-{LEGACY}.rlib")).exists());
-    assert!(!target.join(format!("release/deps/itoa-{LEGACY}.d")).exists());
-    assert!(!target.join(format!("release/.fingerprint/itoa-{LEGACY}")).exists());
+    assert!(
+        !target
+            .join(format!("release/deps/libitoa-{LEGACY}.rlib"))
+            .exists()
+    );
+    assert!(
+        !target
+            .join(format!("release/deps/itoa-{LEGACY}.d"))
+            .exists()
+    );
+    assert!(
+        !target
+            .join(format!("release/.fingerprint/itoa-{LEGACY}"))
+            .exists()
+    );
     assert!(!target.join("debug/incremental/app-1abc").exists());
-    assert!(target.join(format!("debug/build/serde/{LIVE}/out/libserde-{LIVE}.rlib")).is_file());
+    assert!(
+        target
+            .join(format!("debug/build/serde/{LIVE}/out/libserde-{LIVE}.rlib"))
+            .is_file()
+    );
     assert!(target.join(format!("debug/build/app/{APP}")).is_dir());
     assert!(target.join(format!("debug/build/gitdep/{GIT}")).is_dir());
     assert!(target.join("debug/incremental").is_dir());
@@ -206,7 +285,12 @@ fn removes_planned_items_and_keeps_everything_else() {
 fn without_a_dependency_graph_only_incremental_data_is_planned() {
     let fixture = Fixture::new();
     let sweep = fixture.plan(None);
-    assert!(sweep.items.iter().all(|item| item.category == Category::Incremental));
+    assert!(
+        sweep
+            .items
+            .iter()
+            .all(|item| item.category == Category::Incremental)
+    );
     assert_eq!(sweep.items.len(), 1);
 }
 
@@ -216,15 +300,27 @@ fn a_build_directory_shared_with_another_project_keeps_its_dependencies() {
     // Cargo names the sources of workspace members relative to their workspace, so the other
     // project only shows up through its package name.
     let target = &fixture.target;
-    dep_info(target, &format!("debug/build/other/{FOREIGN}/out/other-{FOREIGN}.d"), Path::new("src/main.rs"));
+    dep_info(
+        target,
+        &format!("debug/build/other/{FOREIGN}/out/other-{FOREIGN}.d"),
+        Path::new("src/main.rs"),
+    );
     let memchr = fixture.registry("memchr-2.7.0");
-    dep_info(target, "debug/build/memchr/8888888888888888/out/memchr-8888888888888888.d", &memchr);
+    dep_info(
+        target,
+        "debug/build/memchr/8888888888888888/out/memchr-8888888888888888.d",
+        &memchr,
+    );
 
     let sweep = fixture.plan(Some(&fixture.graph()));
 
     assert!(first_paths(&sweep, Category::Obsolete).is_empty());
     assert_eq!(sweep.obsolete_skipped.len(), 1);
-    assert!(sweep.obsolete_skipped[0].1.contains("`other`"), "{:?}", sweep.obsolete_skipped);
+    assert!(
+        sweep.obsolete_skipped[0].1.contains("`other`"),
+        "{:?}",
+        sweep.obsolete_skipped
+    );
 }
 
 #[test]
@@ -237,13 +333,21 @@ fn a_build_directory_shared_with_a_nested_workspace_keeps_its_dependencies() {
     write(
         &fixture.target,
         "debug/gen.d",
-        &format!("{}: {}\n", fixture.target.join("debug/gen").display(), tool.join("src/main.rs").display()),
+        &format!(
+            "{}: {}\n",
+            fixture.target.join("debug/gen").display(),
+            tool.join("src/main.rs").display()
+        ),
     );
 
     let sweep = fixture.plan(Some(&fixture.graph()));
 
     assert!(first_paths(&sweep, Category::Obsolete).is_empty());
-    assert!(sweep.obsolete_skipped[0].1.contains("tools/gen"), "{:?}", sweep.obsolete_skipped);
+    assert!(
+        sweep.obsolete_skipped[0].1.contains("tools/gen"),
+        "{:?}",
+        sweep.obsolete_skipped
+    );
 }
 
 #[test]
@@ -261,15 +365,42 @@ fn a_version_any_cargo_lock_lists_is_never_obsolete() {
 fn a_legacy_unit_without_a_fingerprint_is_named_by_its_crate() {
     let fixture = Fixture::new();
     let target = &fixture.target;
-    write(target, &format!("release/deps/libsyn-{NO_FINGERPRINT}.rlib"), "syn");
-    write(target, &format!("release/deps/libsyn-{NO_FINGERPRINT}.rmeta"), "syn");
-    dep_info(target, &format!("release/deps/syn-{NO_FINGERPRINT}.d"), &fixture.registry("syn-1.0.0"));
+    write(
+        target,
+        &format!("release/deps/libsyn-{NO_FINGERPRINT}.rlib"),
+        "syn",
+    );
+    write(
+        target,
+        &format!("release/deps/libsyn-{NO_FINGERPRINT}.rmeta"),
+        "syn",
+    );
+    dep_info(
+        target,
+        &format!("release/deps/syn-{NO_FINGERPRINT}.d"),
+        &fixture.registry("syn-1.0.0"),
+    );
 
     let sweep = fixture.plan(Some(&fixture.graph()));
 
-    assert_eq!(obsolete_crates(&sweep), ["itoa 0.9.0", "serde 1.0.1", "syn 1.0.0"]);
-    let syn = sweep.items.iter().find(|item| item.paths[0].to_string_lossy().contains("syn")).unwrap();
-    assert!(syn.paths.last().unwrap().extension().is_some_and(|ext| ext == "d"), "{:?}", syn.paths);
+    assert_eq!(
+        obsolete_crates(&sweep),
+        ["itoa 0.9.0", "serde 1.0.1", "syn 1.0.0"]
+    );
+    let syn = sweep
+        .items
+        .iter()
+        .find(|item| item.paths[0].to_string_lossy().contains("syn"))
+        .unwrap();
+    assert!(
+        syn.paths
+            .last()
+            .unwrap()
+            .extension()
+            .is_some_and(|ext| ext == "d"),
+        "{:?}",
+        syn.paths
+    );
 }
 
 #[test]
@@ -278,12 +409,24 @@ fn a_separate_build_directory_is_traced_through_its_target_directory() {
     let build = fixture.base.join("build-dir/8c/ee05974405c120");
     let target = fixture.base.join("target-dir");
     write(&build, "debug/.cargo-build-lock", "");
-    dep_info(&build, &format!("debug/build/serde/{OLD}/out/serde-{OLD}.d"), &fixture.registry("serde-1.0.1"));
-    dep_info(&build, &format!("debug/build/app/{APP}/out/app-{APP}.d"), Path::new("src/lib.rs"));
+    dep_info(
+        &build,
+        &format!("debug/build/serde/{OLD}/out/serde-{OLD}.d"),
+        &fixture.registry("serde-1.0.1"),
+    );
+    dep_info(
+        &build,
+        &format!("debug/build/app/{APP}/out/app-{APP}.d"),
+        Path::new("src/lib.rs"),
+    );
     write(
         &target,
         "debug/libapp.d",
-        &format!("{}: {}\n", target.join("debug/libapp.rlib").display(), fixture.worktree.join("src/lib.rs").display()),
+        &format!(
+            "{}: {}\n",
+            target.join("debug/libapp.rlib").display(),
+            fixture.worktree.join("src/lib.rs").display()
+        ),
     );
     let mut graph = fixture.graph();
     graph.configured = vec![build.clone(), target.clone()];
@@ -300,7 +443,11 @@ fn a_separate_build_directory_is_traced_through_its_target_directory() {
     assert!(obsolete_crates(&untraced).is_empty());
     assert_eq!(untraced.obsolete_skipped.len(), 1);
     assert_eq!(obsolete_crates(&traced), ["serde 1.0.1"]);
-    assert!(traced.obsolete_skipped.is_empty(), "{:?}", traced.obsolete_skipped);
+    assert!(
+        traced.obsolete_skipped.is_empty(),
+        "{:?}",
+        traced.obsolete_skipped
+    );
 }
 
 #[test]
@@ -314,9 +461,19 @@ fn incremental_data_used_after_planning_is_kept() {
     execute(&mut sweep);
 
     assert!(stale.is_dir());
-    let item = sweep.items.iter().find(|item| item.category == Category::Incremental).unwrap();
+    let item = sweep
+        .items
+        .iter()
+        .find(|item| item.category == Category::Incremental)
+        .unwrap();
     assert!(!item.removed);
-    assert!(item.error.as_deref().unwrap_or_default().contains("used after"), "{item:?}");
+    assert!(
+        item.error
+            .as_deref()
+            .unwrap_or_default()
+            .contains("used after"),
+        "{item:?}"
+    );
     let gone = sweep
         .items
         .iter()
@@ -339,7 +496,11 @@ fn an_interrupted_unit_removal_takes_the_fingerprint_first_and_names_the_failing
     execute(&mut sweep);
     fs::set_permissions(unit.join("out"), fs::Permissions::from_mode(0o755)).unwrap();
 
-    let item = sweep.items.iter().find(|item| item.paths[0] == unit).unwrap();
+    let item = sweep
+        .items
+        .iter()
+        .find(|item| item.paths[0] == unit)
+        .unwrap();
     assert!(!item.removed);
     assert!(!unit.join("fingerprint").exists());
     assert!(unit.join(format!("out/serde-{OLD}.d")).is_file());
@@ -371,7 +532,12 @@ fn a_build_directory_without_lock_files_is_left_alone() {
 
     let sweep = fixture.plan(Some(&fixture.graph()));
 
-    assert!(sweep.items.iter().all(|item| item.paths[0].starts_with(fixture.target.join("release"))));
+    assert!(
+        sweep
+            .items
+            .iter()
+            .all(|item| item.paths[0].starts_with(fixture.target.join("release")))
+    );
     assert_eq!(sweep.locked.len(), 1);
     assert_eq!(sweep.locked[0].0, fixture.target.join("debug"));
 }
@@ -385,10 +551,18 @@ fn a_profile_cargo_is_using_is_left_alone() {
     let mut planned_before = fixture.plan(Some(&fixture.graph()));
     let lock = File::open(fixture.target.join("debug/.cargo-lock")).unwrap();
     // SAFETY: the descriptor is open for the whole call.
-    assert_eq!(unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_SH | libc::LOCK_NB) }, 0);
+    assert_eq!(
+        unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_SH | libc::LOCK_NB) },
+        0
+    );
 
     let sweep = fixture.plan(Some(&fixture.graph()));
-    assert!(sweep.items.iter().all(|item| item.paths[0].starts_with(fixture.target.join("release"))));
+    assert!(
+        sweep
+            .items
+            .iter()
+            .all(|item| item.paths[0].starts_with(fixture.target.join("release")))
+    );
     assert_eq!(sweep.locked.len(), 1);
 
     execute(&mut planned_before);
@@ -412,7 +586,13 @@ fn refuses_paths_that_left_the_build_directory() {
     execute(&mut sweep);
 
     assert!(outside.is_dir());
-    assert!(sweep.items[0].error.as_deref().unwrap_or_default().contains("outside"));
+    assert!(
+        sweep.items[0]
+            .error
+            .as_deref()
+            .unwrap_or_default()
+            .contains("outside")
+    );
 }
 
 #[cfg(unix)]
@@ -421,11 +601,15 @@ fn finds_symlinked_profile_directories() {
     let fixture = Fixture::new();
     let elsewhere = fixture.base.join("elsewhere/profile");
     write(&elsewhere, ".cargo-lock", "");
-    std::os::unix::fs::symlink(&elsewhere, fixture.target.join("x86_64-unknown-linux-gnu")).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, fixture.target.join("x86_64-unknown-linux-gnu"))
+        .unwrap();
     std::os::unix::fs::symlink(&elsewhere, fixture.target.join("fast")).unwrap();
 
     assert_eq!(
         super::symlinked_profiles(&fixture.target, 0),
-        [fixture.target.join("fast"), fixture.target.join("x86_64-unknown-linux-gnu")]
+        [
+            fixture.target.join("fast"),
+            fixture.target.join("x86_64-unknown-linux-gnu")
+        ]
     );
 }

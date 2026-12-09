@@ -25,7 +25,10 @@ pub enum Release {
     /// version, so the requirement in Cargo.toml has to change.
     Upgrade(String),
     /// The newest release still accepts the old version with `requirement`.
-    StillNeeds { release: String, requirement: String },
+    StillNeeds {
+        release: String,
+        requirement: String,
+    },
     /// The index cache has no entry for the package or a requirement could not be read.
     Unknown,
     /// The package does not come from crates.io, so the index cache does not know it.
@@ -35,7 +38,10 @@ pub enum Release {
 impl Release {
     /// Whether the answer comes from the index cache.
     pub fn checked(&self) -> bool {
-        matches!(self, Self::Update(_) | Self::Upgrade(_) | Self::StillNeeds { .. })
+        matches!(
+            self,
+            Self::Update(_) | Self::Upgrade(_) | Self::StillNeeds { .. }
+        )
     }
 }
 
@@ -68,7 +74,13 @@ impl IndexCache {
 
     /// Whether a release of `holder` newer than `version` stops accepting `crate_name` at
     /// `old_version`.
-    pub fn check(&self, holder: &str, version: &str, crate_name: &str, old_version: &str) -> Release {
+    pub fn check(
+        &self,
+        holder: &str,
+        version: &str,
+        crate_name: &str,
+        old_version: &str,
+    ) -> Release {
         let relative = cache_path(holder);
         self.dirs
             .iter()
@@ -118,7 +130,10 @@ fn releases(bytes: &[u8]) -> Vec<Entry> {
                     Some((name.to_owned(), dep.get("req")?.as_str()?.to_owned()))
                 })
                 .collect();
-            Some(Entry { version, requirements })
+            Some(Entry {
+                version,
+                requirements,
+            })
         })
         .filter(|entry| is_stable(&entry.version))
         .collect();
@@ -150,7 +165,9 @@ fn judge(entries: &[Entry], version: &str, crate_name: &str, old_version: &str) 
     let compatible = caret(version);
     let newest_compatible = entries.iter().rev().find(|entry| {
         compare_versions(&entry.version, version) == Ordering::Greater
-            && compatible.as_ref().is_some_and(|range| range.contains(&entry.version))
+            && compatible
+                .as_ref()
+                .is_some_and(|range| range.contains(&entry.version))
     });
     if let Some(entry) = newest_compatible {
         if still_accepts(entry, crate_name, old_version) == Some(None) {
@@ -166,7 +183,11 @@ fn judge(entries: &[Entry], version: &str, crate_name: &str, old_version: &str) 
         let best = entries
             .iter()
             .rev()
-            .filter(|entry| range.as_ref().is_some_and(|range| range.contains(&entry.version)))
+            .filter(|entry| {
+                range
+                    .as_ref()
+                    .is_some_and(|range| range.contains(&entry.version))
+            })
             .find(drops)
             .unwrap_or(first);
         return Release::Upgrade(best.version.clone());
@@ -194,7 +215,11 @@ impl Range {
         let Some(core) = core(version) else {
             return false;
         };
-        let above = if self.low_inclusive { core >= self.low } else { core > self.low };
+        let above = if self.low_inclusive {
+            core >= self.low
+        } else {
+            core > self.low
+        };
         above && self.high.is_none_or(|high| core < high)
     }
 }
@@ -236,7 +261,13 @@ fn comparator_range(op: &str, version: [Option<u64>; 3]) -> Option<Range> {
     let major = major?;
     let low = [major, minor.unwrap_or(0), patch.unwrap_or(0)];
     let next_minor = minor.map(|minor| [major, minor + 1, 0]);
-    let range = |low, high, low_inclusive| Some(Range { low, high, low_inclusive });
+    let range = |low, high, low_inclusive| {
+        Some(Range {
+            low,
+            high,
+            low_inclusive,
+        })
+    };
     match op {
         "^" => {
             let high = match (major, minor, patch) {
@@ -278,7 +309,9 @@ fn matches(requirement: &str, version: &str) -> Option<bool> {
         if comparator == "*" {
             continue;
         }
-        let op_len = comparator.find(|c: char| !matches!(c, '<' | '>' | '=' | '^' | '~')).unwrap_or(comparator.len());
+        let op_len = comparator
+            .find(|c: char| !matches!(c, '<' | '>' | '=' | '^' | '~'))
+            .unwrap_or(comparator.len());
         let op = &comparator[..op_len];
         let wildcard = comparator.contains(['*', 'x', 'X']);
         let op = match op {
@@ -303,12 +336,17 @@ mod tests {
         let mut bytes = b"\x03\x02\x00\x00\x00etag: \"x\"\x00".to_vec();
         for (version, yanked, requirement) in entries {
             let deps = match requirement {
-                Some(req) => format!(r#"[{{"name":"dup","req":"{req}","kind":"normal"}},{{"name":"other","req":"^1","kind":"dev"}}]"#),
+                Some(req) => format!(
+                    r#"[{{"name":"dup","req":"{req}","kind":"normal"}},{{"name":"other","req":"^1","kind":"dev"}}]"#
+                ),
                 None => "[]".to_owned(),
             };
             bytes.extend_from_slice(version.as_bytes());
             bytes.push(0);
-            bytes.extend_from_slice(format!(r#"{{"name":"x","vers":"{version}","yanked":{yanked},"deps":{deps}}}"#).as_bytes());
+            bytes.extend_from_slice(
+                format!(r#"{{"name":"x","vers":"{version}","yanked":{yanked},"deps":{deps}}}"#)
+                    .as_bytes(),
+            );
             bytes.push(0);
         }
         bytes
@@ -327,15 +365,31 @@ mod tests {
             ("4.1.0", true, None),
         ]);
         let entries = releases(&bytes);
-        assert_eq!(judge(&entries, "3.4.0", "dup", "5.5.3"), Release::Update("3.5.0".to_owned()));
+        assert_eq!(
+            judge(&entries, "3.4.0", "dup", "5.5.3"),
+            Release::Update("3.5.0".to_owned())
+        );
         // From 2.0.0 every fix is a breaking upgrade, the smallest one is the 3.x series.
-        assert_eq!(judge(&entries, "2.0.0", "dup", "5.5.3"), Release::Upgrade("3.5.0".to_owned()));
+        assert_eq!(
+            judge(&entries, "2.0.0", "dup", "5.5.3"),
+            Release::Upgrade("3.5.0".to_owned())
+        );
 
-        let bytes = cache(&[("0.4.0", false, Some("^0.3")), ("0.5.0", false, Some("0.3.17")), ("0.6.0", false, None)]);
+        let bytes = cache(&[
+            ("0.4.0", false, Some("^0.3")),
+            ("0.5.0", false, Some("0.3.17")),
+            ("0.6.0", false, None),
+        ]);
         let entries = releases(&bytes);
-        assert_eq!(judge(&entries, "0.4.0", "dup", "0.3.18"), Release::Upgrade("0.6.0".to_owned()));
+        assert_eq!(
+            judge(&entries, "0.4.0", "dup", "0.3.18"),
+            Release::Upgrade("0.6.0".to_owned())
+        );
 
-        let bytes = cache(&[("0.4.0", false, Some("^0.3")), ("0.4.1", false, Some(">=0.3, <0.5"))]);
+        let bytes = cache(&[
+            ("0.4.0", false, Some("^0.3")),
+            ("0.4.1", false, Some(">=0.3, <0.5")),
+        ]);
         let entries = releases(&bytes);
         assert_eq!(
             judge(&entries, "0.4.0", "dup", "0.3.18"),
@@ -344,14 +398,23 @@ mod tests {
                 requirement: ">=0.3, <0.5".to_owned(),
             }
         );
-        assert_eq!(judge(&entries, "0.4.0", "dup", "0.5.0"), Release::Update("0.4.1".to_owned()));
+        assert_eq!(
+            judge(&entries, "0.4.0", "dup", "0.5.0"),
+            Release::Update("0.4.1".to_owned())
+        );
         assert_eq!(judge(&[], "1.0.0", "dup", "1.0.0"), Release::Unknown);
     }
 
     #[test]
     fn build_metadata_with_a_hyphen_is_no_pre_release() {
-        let bytes = cache(&[("0.25.0+spec-1.1.0", false, None), ("1.0.0+spec-1.1.0", false, None)]);
-        let versions: Vec<String> = releases(&bytes).into_iter().map(|entry| entry.version).collect();
+        let bytes = cache(&[
+            ("0.25.0+spec-1.1.0", false, None),
+            ("1.0.0+spec-1.1.0", false, None),
+        ]);
+        let versions: Vec<String> = releases(&bytes)
+            .into_iter()
+            .map(|entry| entry.version)
+            .collect();
         assert_eq!(versions, ["0.25.0+spec-1.1.0", "1.0.0+spec-1.1.0"]);
         assert_eq!(cache_path("Serde"), PathBuf::from("se/rd/serde"));
         assert_eq!(cache_path("syn"), PathBuf::from("3/s/syn"));
@@ -375,7 +438,11 @@ mod tests {
             ("<= 1.2", "1.2.7", true),
             ("*", "7.0.0", true),
         ] {
-            assert_eq!(matches(requirement, version), Some(expected), "{requirement} {version}");
+            assert_eq!(
+                matches(requirement, version),
+                Some(expected),
+                "{requirement} {version}"
+            );
         }
         assert_eq!(matches("^banana", "1.0.0"), None);
     }

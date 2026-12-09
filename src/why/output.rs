@@ -36,8 +36,8 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 
 use super::diff::{
-    BUILD_SCRIPT, Cause, Comparison, Difference, EnvChange, Field, Findings, OtherSource, PackageFinding, Rerun,
-    Unit, normalize,
+    BUILD_SCRIPT, Cause, Comparison, Difference, EnvChange, Field, Findings, OtherSource,
+    PackageFinding, Rerun, Unit, normalize,
 };
 use super::fingerprint::{Kind, parse_feature_list};
 use crate::render::Skipped;
@@ -133,7 +133,11 @@ impl Why<'_> {
 
     /// Whether any worktree has a unit of the requested package, true without a package filter.
     pub fn package_found(&self) -> bool {
-        self.package.is_none() || self.entries.iter().any(|entry| entry.findings.package_found)
+        self.package.is_none()
+            || self
+                .entries
+                .iter()
+                .any(|entry| entry.findings.package_found)
     }
 
     /// Packages per cause over all worktrees, largest waste first, with the bytes of the
@@ -142,9 +146,19 @@ impl Why<'_> {
         let mut findings: Vec<(&Entry, &PackageFinding)> = self
             .entries
             .iter()
-            .flat_map(|entry| entry.findings.packages.iter().map(move |finding| (entry, finding)))
+            .flat_map(|entry| {
+                entry
+                    .findings
+                    .packages
+                    .iter()
+                    .map(move |finding| (entry, finding))
+            })
             .collect();
-        findings.sort_by(|a, b| b.1.wasted.cmp(&a.1.wasted).then_with(|| a.1.name.cmp(&b.1.name)));
+        findings.sort_by(|a, b| {
+            b.1.wasted
+                .cmp(&a.1.wasted)
+                .then_with(|| a.1.name.cmp(&b.1.name))
+        });
         let mut advice: BTreeMap<Cause, (Vec<String>, u64)> = BTreeMap::new();
         for (entry, finding) in findings {
             for cause in finding.causes() {
@@ -203,11 +217,17 @@ pub fn render(why: &Why<'_>, color: bool, width: usize) -> String {
             Some(package) if findings.packages.is_empty() => {
                 format!("{package} has one build per target and mode in {build_dir}.")
             }
-            Some(package) => format!("{} of {package} in {build_dir} is not shared", format_bytes(findings.wasted)),
+            Some(package) => format!(
+                "{} of {package} in {build_dir} is not shared",
+                format_bytes(findings.wasted)
+            ),
             None if findings.packages.is_empty() => {
                 format!("Every package has one build per target and mode in {build_dir}.")
             }
-            None => format!("{} of {build_dir} is not shared", format_bytes(findings.wasted)),
+            None => format!(
+                "{} of {build_dir} is not shared",
+                format_bytes(findings.wasted)
+            ),
         };
         wrap_into(&mut out, &line, 2, 4, width);
         modes_line(&mut out, findings, why.package, width);
@@ -229,15 +249,29 @@ pub fn render(why: &Why<'_>, color: bool, width: usize) -> String {
         let _ = writeln!(out, "\n{}", styles.paint(styles.section, "What to do"));
         for (cause, (names, bytes)) in &advice {
             let (title, suggestion) = cause_text(*cause);
-            let size = if *bytes > 0 { format!(", {} not shared", format_bytes(*bytes)) } else { String::new() };
-            wrap_into(&mut out, &format!("{title} for {}{size}", name_list(names)), 2, 4, width);
+            let size = if *bytes > 0 {
+                format!(", {} not shared", format_bytes(*bytes))
+            } else {
+                String::new()
+            };
+            wrap_into(
+                &mut out,
+                &format!("{title} for {}{size}", name_list(names)),
+                2,
+                4,
+                width,
+            );
             wrap_into(&mut out, suggestion, 4, 4, width);
         }
     }
     if !why.skipped.is_empty() {
         let _ = writeln!(out, "\n{}", styles.paint(styles.section, "Skipped"));
         for skipped in why.skipped {
-            let line = format!("{}  {}", display_path(&skipped.path, why.home), skipped.reason);
+            let line = format!(
+                "{}  {}",
+                display_path(&skipped.path, why.home),
+                skipped.reason
+            );
             wrap_into(&mut out, &line, 2, 4, width);
         }
     }
@@ -265,14 +299,22 @@ fn wrap_into(out: &mut String, text: &str, first: usize, rest: usize, width: usi
 }
 
 fn headline(why: &Why<'_>, styles: &Styles) -> String {
-    let analyzed: Vec<&Entry> = why.entries.iter().filter(|entry| entry.shared_with.is_none()).collect();
+    let analyzed: Vec<&Entry> = why
+        .entries
+        .iter()
+        .filter(|entry| entry.shared_with.is_none())
+        .collect();
     let worktrees = plural(analyzed.len(), "worktree", "worktrees");
     if analyzed.iter().all(|entry| entry.units.is_empty()) {
-        return styles.paint(styles.headline, &format!("Nothing built yet in {worktrees}"));
+        return styles.paint(
+            styles.headline,
+            &format!("Nothing built yet in {worktrees}"),
+        );
     }
     if let Some(package) = why.package {
         if !why.package_found() {
-            let text = format!("No package named {package} in the build directories of {worktrees}");
+            let text =
+                format!("No package named {package} in the build directories of {worktrees}");
             return styles.paint(styles.headline, &text);
         }
     }
@@ -283,7 +325,10 @@ fn headline(why: &Why<'_>, styles: &Styles) -> String {
             Some(package) => format!("Package {package} is not"),
             None => "No package is".to_owned(),
         };
-        return styles.paint(styles.headline, &format!("{subject} compiled more than once in {worktrees}"));
+        return styles.paint(
+            styles.headline,
+            &format!("{subject} compiled more than once in {worktrees}"),
+        );
     }
     let mut parts = Vec::new();
     if !names.is_empty() {
@@ -311,7 +356,11 @@ fn headline(why: &Why<'_>, styles: &Styles) -> String {
 }
 
 fn modes_line(out: &mut String, findings: &Findings, package: Option<&str>, width: usize) {
-    let modes: Vec<(&String, &u64)> = findings.modes.iter().filter(|(_, bytes)| **bytes > 0).collect();
+    let modes: Vec<(&String, &u64)> = findings
+        .modes
+        .iter()
+        .filter(|(_, bytes)| **bytes > 0)
+        .collect();
     if modes.len() < 2 {
         return;
     }
@@ -325,7 +374,13 @@ fn modes_line(out: &mut String, findings: &Findings, package: Option<&str>, widt
         Some(package) => format!("Builds of {package} kept apart by design"),
         None => "Kept apart by design".to_owned(),
     };
-    wrap_into(out, &format!("{subject}, each has its own builds: {}", list.join(", ")), 2, 4, width);
+    wrap_into(
+        out,
+        &format!("{subject}, each has its own builds: {}", list.join(", ")),
+        2,
+        4,
+        width,
+    );
 }
 
 fn other_sources_line(out: &mut String, sources: &[OtherSource], width: usize) {
@@ -334,7 +389,10 @@ fn other_sources_line(out: &mut String, sources: &[OtherSource], width: usize) {
     }
     let units: usize = sources.iter().map(|source| source.units).sum();
     let bytes: u64 = sources.iter().map(|source| source.bytes).sum();
-    let names: Vec<String> = sources.iter().map(|source| source.package.clone()).collect();
+    let names: Vec<String> = sources
+        .iter()
+        .map(|source| source.package.clone())
+        .collect();
     let line = format!(
         "{} of other versions or sources of {} {} left over from earlier builds, {}, not counted above",
         plural(units, "build", "builds"),
@@ -386,7 +444,9 @@ fn worktree_blocks(out: &mut String, entry: &Entry, styles: &Styles, width: usiz
     for finding in &entry.findings.packages {
         let mut lines = difference_lines(&finding.differences);
         lines.extend(env_lines(&finding.env));
-        if let Some((_, _, followers)) = shown.iter_mut().find(|(_, existing, _)| *existing == lines) {
+        if let Some((_, _, followers)) =
+            shown.iter_mut().find(|(_, existing, _)| *existing == lines)
+        {
             followers.push(finding);
         } else if shown.len() < MAX_BLOCKS {
             shown.push((finding, lines, Vec::new()));
@@ -410,11 +470,27 @@ fn worktree_blocks(out: &mut String, entry: &Entry, styles: &Styles, width: usiz
 
 /// Writes a table whose columns are each preceded by two spaces. Each column is a header, a
 /// flag for right alignment and its cells.
-fn columns_table(out: &mut String, columns: &[(&str, bool, Vec<String>)], indent: &str, styles: &Styles) {
+#[allow(
+    clippy::needless_range_loop,
+    reason = "the cell of every column at one row index is needed"
+)]
+fn columns_table(
+    out: &mut String,
+    columns: &[(&str, bool, Vec<String>)],
+    indent: &str,
+    styles: &Styles,
+) {
     let rows = columns.first().map_or(0, |column| column.2.len());
     let widths: Vec<usize> = columns
         .iter()
-        .map(|(header, _, cells)| cells.iter().chain(std::iter::once(&(*header).to_owned())).map(|cell| cell.chars().count()).max().unwrap_or(0))
+        .map(|(header, _, cells)| {
+            cells
+                .iter()
+                .chain(std::iter::once(&(*header).to_owned()))
+                .map(|cell| cell.chars().count())
+                .max()
+                .unwrap_or(0)
+        })
         .collect();
     let line = |cell: &dyn Fn(usize) -> String| {
         let mut line = String::from(indent);
@@ -451,42 +527,93 @@ fn package_block(
     width: usize,
 ) {
     let units = &entry.units;
-    let is_script = |index: &usize| matches!(units[*index].kind(), Kind::BuildScript | Kind::BuildScriptRun);
-    let primary: Vec<usize> = finding.variants.iter().copied().filter(|index| !is_script(index)).collect();
+    let is_script = |index: &usize| {
+        matches!(
+            units[*index].kind(),
+            Kind::BuildScript | Kind::BuildScriptRun
+        )
+    };
+    let primary: Vec<usize> = finding
+        .variants
+        .iter()
+        .copied()
+        .filter(|index| !is_script(index))
+        .collect();
     let (rows, scripts): (Vec<usize>, Vec<usize>) = if primary.is_empty() {
         (finding.variants.clone(), Vec::new())
     } else {
-        (primary, finding.variants.iter().copied().filter(is_script).collect())
+        (
+            primary,
+            finding.variants.iter().copied().filter(is_script).collect(),
+        )
     };
-    let mut targets: Vec<&str> = rows.iter().map(|&index| units[index].fingerprint.label.as_str()).collect();
+    let mut targets: Vec<&str> = rows
+        .iter()
+        .map(|&index| units[index].fingerprint.label.as_str())
+        .collect();
     targets.sort();
     targets.dedup();
     let builds = if targets.len() > 1 {
-        format!("{} of {} targets", plural(rows.len(), "build", "builds"), targets.len())
+        format!(
+            "{} of {} targets",
+            plural(rows.len(), "build", "builds"),
+            targets.len()
+        )
     } else {
         plural(rows.len(), "build", "builds")
     };
-    let heading = format!("{}  {builds}, {} not shared", finding.name, format_bytes(finding.wasted));
+    let heading = format!(
+        "{}  {builds}, {} not shared",
+        finding.name,
+        format_bytes(finding.wasted)
+    );
     let _ = writeln!(out, "\n  {}", styles.paint(styles.headline, &heading));
 
     let shown = &rows[..rows.len().min(MAX_VARIANTS)];
     let mut columns: Vec<(&str, bool, Vec<String>)> = Vec::new();
-    columns.push(("SIZE", true, shown.iter().map(|&index| format_bytes(units[index].bytes)).collect()));
+    columns.push((
+        "SIZE",
+        true,
+        shown
+            .iter()
+            .map(|&index| format_bytes(units[index].bytes))
+            .collect(),
+    ));
     if targets.len() > 1 {
-        let cells = shown.iter().map(|&index| target_name(&units[index].fingerprint.label)).collect();
+        let cells = shown
+            .iter()
+            .map(|&index| target_name(&units[index].fingerprint.label))
+            .collect();
         columns.push(("TARGET", false, cells));
     }
     let first_location = &units[shown[0]].location;
-    if !shown.iter().all(|&index| units[index].location == *first_location) {
-        columns.push(("WHERE", false, shown.iter().map(|&index| units[index].location.clone()).collect()));
+    if !shown
+        .iter()
+        .all(|&index| units[index].location == *first_location)
+    {
+        columns.push((
+            "WHERE",
+            false,
+            shown
+                .iter()
+                .map(|&index| units[index].location.clone())
+                .collect(),
+        ));
     }
-    columns.push(("MODE", false, shown.iter().map(|&index| units[index].mode()).collect()));
+    columns.push((
+        "MODE",
+        false,
+        shown.iter().map(|&index| units[index].mode()).collect(),
+    ));
     columns_table(out, &columns, "  ", styles);
     if rows.len() > MAX_VARIANTS {
         let _ = writeln!(out, "    and {} more", rows.len() - MAX_VARIANTS);
     }
     if !scripts.is_empty() {
-        let compiled = scripts.iter().filter(|&&index| units[index].kind() == Kind::BuildScript).count();
+        let compiled = scripts
+            .iter()
+            .filter(|&&index| units[index].kind() == Kind::BuildScript)
+            .count();
         let runs = scripts.len() - compiled;
         let bytes: u64 = scripts.iter().map(|&index| units[index].bytes).sum();
         let mut counts = Vec::new();
@@ -496,7 +623,12 @@ fn package_block(
         if runs > 0 {
             counts.push(format!("run {}", times(runs)));
         }
-        let _ = writeln!(out, "    Its build script is {}, {} in all", counts.join(" and "), format_bytes(bytes));
+        let _ = writeln!(
+            out,
+            "    Its build script is {}, {} in all",
+            counts.join(" and "),
+            format_bytes(bytes)
+        );
     }
 
     let (differences, env): (Vec<&String>, Vec<&String>) =
@@ -506,15 +638,26 @@ fn package_block(
         wrap_into(out, line, 6, 8, width);
     }
     if differences.len() > MAX_DIFFERENCES {
-        let _ = writeln!(out, "      and {} more", differences.len() - MAX_DIFFERENCES);
+        let _ = writeln!(
+            out,
+            "      and {} more",
+            differences.len() - MAX_DIFFERENCES
+        );
     }
     for line in env {
         wrap_into(out, line, 4, 6, width);
     }
     if !followers.is_empty() {
-        let names: Vec<String> = followers.iter().map(|follower| follower.name.clone()).collect();
+        let names: Vec<String> = followers
+            .iter()
+            .map(|follower| follower.name.clone())
+            .collect();
         let bytes: u64 = followers.iter().map(|follower| follower.wasted).sum();
-        let line = format!("Same differences for {}, {} not shared", name_list(&names), format_bytes(bytes));
+        let line = format!(
+            "Same differences for {}, {} not shared",
+            name_list(&names),
+            format_bytes(bytes)
+        );
         wrap_into(out, &line, 4, 6, width);
     }
 }
@@ -569,7 +712,11 @@ fn difference_lines(differences: &[Difference]) -> Vec<String> {
             }
             _ => (describe(difference), None),
         };
-        let key = if owner.is_some() { format!("1{text}") } else { format!("0{text}") };
+        let key = if owner.is_some() {
+            format!("1{text}")
+        } else {
+            format!("0{text}")
+        };
         match groups.iter_mut().find(|(existing, _)| *existing == key) {
             Some((_, owners)) => owners.extend(owner.filter(|owner| !owners.contains(owner))),
             None => groups.push((key, owner.into_iter().collect())),
@@ -630,9 +777,17 @@ pub fn describe(difference: &Difference) -> String {
             subject("features"),
             feature_change(old, new)
         ),
-        Field::DeclaredFeatures => format!("{}: {}", subject("declared features"), feature_change(old, new)),
+        Field::DeclaredFeatures => format!(
+            "{}: {}",
+            subject("declared features"),
+            feature_change(old, new)
+        ),
         Field::Rustflags => {
-            let name = if difference.kind == Kind::Doc { "RUSTDOCFLAGS" } else { "RUSTFLAGS" };
+            let name = if difference.kind == Kind::Doc {
+                "RUSTDOCFLAGS"
+            } else {
+                "RUSTFLAGS"
+            };
             format!("{}: {} vs {}", subject(name), flags(old), flags(new))
         }
         Field::Rustc => format!("{}: built by two different compilers", subject("toolchain")),
@@ -661,8 +816,14 @@ pub fn describe(difference: &Difference) -> String {
             target_build(new)
         ),
         Field::Config => format!("{}: differ", subject("linker or -Zallow-features")),
-        Field::Target => format!("{}: edition, crate type or source file changed", subject("target definition")),
-        Field::Path => format!("{}: another version or location of the package", subject("source")),
+        Field::Target => format!(
+            "{}: edition, crate type or source file changed",
+            subject("target definition")
+        ),
+        Field::Path => format!(
+            "{}: another version or location of the package",
+            subject("source")
+        ),
         Field::Location => format!(
             "{}: the same build is kept in {} and in {}",
             subject("directory"),
@@ -765,7 +926,10 @@ fn flags(value: &Value) -> String {
         Some(items) => {
             let words: Vec<String> = items
                 .iter()
-                .map(|item| item.as_str().map_or_else(|| item.to_string(), str::to_owned))
+                .map(|item| {
+                    item.as_str()
+                        .map_or_else(|| item.to_string(), str::to_owned)
+                })
                 .collect();
             format!("\"{}\"", shorten(&words.join(" ")))
         }
@@ -879,8 +1043,14 @@ fn name_list(names: &[String]) -> String {
     match names.len() {
         0 => String::new(),
         1 => names[0].clone(),
-        count if count <= MAX_NAMES => format!("{} and {}", names[..count - 1].join(", "), names[count - 1]),
-        count => format!("{} and {} more", names[..MAX_NAMES].join(", "), count - MAX_NAMES),
+        count if count <= MAX_NAMES => {
+            format!("{} and {}", names[..count - 1].join(", "), names[count - 1])
+        }
+        count => format!(
+            "{} and {} more",
+            names[..MAX_NAMES].join(", "),
+            count - MAX_NAMES
+        ),
     }
 }
 
@@ -961,7 +1131,9 @@ pub fn to_json(why: &Why<'_>) -> String {
     let skipped: Vec<Value> = why
         .skipped
         .iter()
-        .map(|skipped| json!({"path": skipped.path.display().to_string(), "reason": skipped.reason}))
+        .map(
+            |skipped| json!({"path": skipped.path.display().to_string(), "reason": skipped.reason}),
+        )
         .collect();
     let document = json!({
         "command": "cache why",
@@ -989,7 +1161,11 @@ fn variant_json(unit: &Unit) -> Value {
 
 fn package_json(entry: &Entry, finding: &PackageFinding) -> Value {
     let units = &entry.units;
-    let variants: Vec<Value> = finding.variants.iter().map(|&index| variant_json(&units[index])).collect();
+    let variants: Vec<Value> = finding
+        .variants
+        .iter()
+        .map(|&index| variant_json(&units[index]))
+        .collect();
     let comparisons: Vec<Value> = finding
         .comparisons
         .iter()
@@ -1009,9 +1185,9 @@ fn comparison_json(units: &[Unit], comparison: &Comparison) -> Value {
         .iter()
         .map(|difference| {
             let name = match &difference.field {
-                Field::RebuiltDependency(name) | Field::RemovedDependency(name) | Field::Dependencies(name) => {
-                    Some(name.clone())
-                }
+                Field::RebuiltDependency(name)
+                | Field::RemovedDependency(name)
+                | Field::Dependencies(name) => Some(name.clone()),
                 _ => None,
             };
             json!({
@@ -1092,7 +1268,12 @@ mod tests {
     }
 
     fn text(entries: &[Entry]) -> String {
-        let why = Why { entries, skipped: &[], package: None, home: None };
+        let why = Why {
+            entries,
+            skipped: &[],
+            package: None,
+            home: None,
+        };
         render(&why, false, 200)
     }
 
@@ -1106,13 +1287,25 @@ mod tests {
             Kind::Normal,
         );
         assert_eq!(describe(&features), "features of dep: +x -default");
-        let flags = difference(Field::Rustflags, json!(["-C", "target-cpu=native"]), json!([]), &[], Kind::Doc);
-        assert_eq!(describe(&flags), "RUSTDOCFLAGS: \"-C target-cpu=native\" vs (none)");
+        let flags = difference(
+            Field::Rustflags,
+            json!(["-C", "target-cpu=native"]),
+            json!([]),
+            &[],
+            Kind::Doc,
+        );
+        assert_eq!(
+            describe(&flags),
+            "RUSTDOCFLAGS: \"-C target-cpu=native\" vs (none)"
+        );
         let long: Vec<String> = (0..30).map(|n| format!("-Cflag{n}")).collect();
         let flags = difference(Field::Rustflags, json!(long), json!([]), &[], Kind::Normal);
         assert!(describe(&flags).len() < 100, "{}", describe(&flags));
         let unknown = difference(Field::Unknown, Value::Null, Value::Null, &[], Kind::Normal);
-        assert_eq!(describe(&unknown), "differs in an unknown way (hash differs)");
+        assert_eq!(
+            describe(&unknown),
+            "differs in an unknown way (hash differs)"
+        );
     }
 
     #[test]
@@ -1125,7 +1318,10 @@ mod tests {
             &[],
             Kind::Normal,
         );
-        assert_eq!(describe(&features), "features: +f0 +f1 +f2 +f3 +f4 +f5 +f6 +f7 (12 more)");
+        assert_eq!(
+            describe(&features),
+            "features: +f0 +f1 +f2 +f3 +f4 +f5 +f6 +f7 (12 more)"
+        );
     }
 
     #[test]
@@ -1139,13 +1335,34 @@ mod tests {
     fn text_leads_with_the_headline_and_counts_each_byte_under_one_cause() {
         let text = text(&[entry()]);
         assert!(text.starts_with("2 packages are compiled more than once in 1 worktree, 580 B of builds are not shared\n"), "{text}");
-        assert!(text.contains("\n  dep  3 builds, 500 B not shared\n"), "{text}");
+        assert!(
+            text.contains("\n  dep  3 builds, 500 B not shared\n"),
+            "{text}"
+        );
         assert!(text.contains("      features: +y\n"), "{text}");
-        assert!(text.contains("RUSTFLAGS: (none) vs \"--cfg foo\""), "{text}");
+        assert!(
+            text.contains("RUSTFLAGS: (none) vs \"--cfg foo\""),
+            "{text}"
+        );
         assert!(text.contains("features of dep: +y"), "{text}");
-        assert!(!text.contains("WHERE") && !text.contains("TARGET") && !text.contains("615fedeec1e9b43b"), "{text}");
-        assert_eq!(text.matches("Feature sets differ for dep and a, 380 B not shared").count(), 1, "{text}");
-        assert_eq!(text.matches("RUSTFLAGS differ for dep, 200 B not shared\n").count(), 1, "{text}");
+        assert!(
+            !text.contains("WHERE")
+                && !text.contains("TARGET")
+                && !text.contains("615fedeec1e9b43b"),
+            "{text}"
+        );
+        assert_eq!(
+            text.matches("Feature sets differ for dep and a, 380 B not shared")
+                .count(),
+            1,
+            "{text}"
+        );
+        assert_eq!(
+            text.matches("RUSTFLAGS differ for dep, 200 B not shared\n")
+                .count(),
+            1,
+            "{text}"
+        );
     }
 
     #[test]
@@ -1163,7 +1380,10 @@ mod tests {
         entry.units = units;
         let text = text(&[entry]);
         assert!(text.contains("\n  dep  4 builds of 2 targets"), "{text}");
-        assert!(text.contains("TARGET") && text.contains("bin server"), "{text}");
+        assert!(
+            text.contains("TARGET") && text.contains("bin server"),
+            "{text}"
+        );
     }
 
     #[test]
@@ -1190,13 +1410,21 @@ mod tests {
         entry.units.clear();
         entry.findings = analyze(&[], &scope(None, &unset));
         let text = text(&[entry]);
-        assert!(text.starts_with("Nothing built yet in 1 worktree\n"), "{text}");
+        assert!(
+            text.starts_with("Nothing built yet in 1 worktree\n"),
+            "{text}"
+        );
     }
 
     #[test]
     fn json_ties_differences_to_variant_pairs() {
         let entries = [entry()];
-        let why = Why { entries: &entries, skipped: &[], package: None, home: None };
+        let why = Why {
+            entries: &entries,
+            skipped: &[],
+            package: None,
+            home: None,
+        };
         let document: Value = serde_json::from_str(&to_json(&why)).unwrap();
         assert_eq!(document["command"], "cache why");
         assert_eq!(document["schema"], 1);
@@ -1209,9 +1437,15 @@ mod tests {
         assert_eq!(comparison["variant"]["hash"], "48b6a0766b8afa1c");
         assert_eq!(comparison["primary_cause"], "features");
         assert_eq!(comparison["differences"][0]["field"], "features");
-        assert_eq!(comparison["differences"][0]["new"], json!(["default", "std", "x", "y"]));
+        assert_eq!(
+            comparison["differences"][0]["new"],
+            json!(["default", "std", "x", "y"])
+        );
         let advice = document["advice"].as_array().unwrap();
-        let total: u64 = advice.iter().map(|item| item["wasted_bytes"].as_u64().unwrap()).sum();
+        let total: u64 = advice
+            .iter()
+            .map(|item| item["wasted_bytes"].as_u64().unwrap())
+            .sum();
         assert_eq!(total, 580);
     }
 }

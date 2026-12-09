@@ -43,7 +43,10 @@ pub fn find(worktrees: &[Worktree], configured: &[PathBuf], walker: &mut Walker)
             locked: worktree.locked,
         })
         .collect();
-    let configured: BTreeSet<PathBuf> = configured.iter().map(|dir| lenient_canonical(dir)).collect();
+    let configured: BTreeSet<PathBuf> = configured
+        .iter()
+        .map(|dir| lenient_canonical(dir))
+        .collect();
 
     let parents: BTreeSet<&Path> = configured
         .iter()
@@ -170,10 +173,18 @@ mod tests {
         fs::create_dir_all(root.join("debug/build/itoa/0123456789abcdef/out")).unwrap();
         fs::write(root.join(".rustc_info.json"), "{}").unwrap();
         fs::write(root.join("debug/.cargo-lock"), "").unwrap();
-        fs::write(root.join("debug/build/itoa/0123456789abcdef/out/data"), vec![1u8; 50_000]).unwrap();
+        fs::write(
+            root.join("debug/build/itoa/0123456789abcdef/out/data"),
+            vec![1u8; 50_000],
+        )
+        .unwrap();
         fs::write(
             root.join("debug/libapp.d"),
-            format!("{}: {}\n", root.join("debug/libapp.rlib").display(), source.display()),
+            format!(
+                "{}: {}\n",
+                root.join("debug/libapp.rlib").display(),
+                source.display()
+            ),
         )
         .unwrap();
     }
@@ -185,17 +196,36 @@ mod tests {
         fs::create_dir_all(base.join("repo")).unwrap();
         fs::create_dir_all(base.join("elsewhere")).unwrap();
         let known = [
-            Known { path: base.join("repo"), prunable: false, locked: false },
-            Known { path: base.join("stale"), prunable: true, locked: false },
-            Known { path: base.join("repo/.worktrees/old"), prunable: true, locked: false },
-            Known { path: base.join("usb"), prunable: false, locked: true },
+            Known {
+                path: base.join("repo"),
+                prunable: false,
+                locked: false,
+            },
+            Known {
+                path: base.join("stale"),
+                prunable: true,
+                locked: false,
+            },
+            Known {
+                path: base.join("repo/.worktrees/old"),
+                prunable: true,
+                locked: false,
+            },
+            Known {
+                path: base.join("usb"),
+                prunable: false,
+                locked: true,
+            },
         ];
 
         let in_live = classify(&base.join("repo/src/lib.rs"), &known);
         assert_eq!(in_live, None);
 
         let nested = classify(&base.join("repo/.worktrees/old/src/lib.rs"), &known);
-        assert_eq!(nested, Some((base.join("repo/.worktrees/old"), Certainty::Removed)));
+        assert_eq!(
+            nested,
+            Some((base.join("repo/.worktrees/old"), Certainty::Removed))
+        );
 
         let in_pruned = classify(&base.join("stale/src/lib.rs"), &known);
         assert_eq!(in_pruned, Some((base.join("stale"), Certainty::Removed)));
@@ -204,7 +234,10 @@ mod tests {
         assert_eq!(locked, None);
 
         let sibling = classify(&base.join("deleted/crates/a/src/lib.rs"), &known);
-        assert_eq!(sibling, Some((base.join("deleted"), Certainty::SourcesGone)));
+        assert_eq!(
+            sibling,
+            Some((base.join("deleted"), Certainty::SourcesGone))
+        );
 
         let elsewhere = classify(&base.join("elsewhere/lib.rs"), &known);
         assert_eq!(elsewhere, None);
@@ -219,9 +252,16 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let base = lenient_canonical(dir.path());
         fs::create_dir_all(base.join("repo")).unwrap();
-        let known = [Known { path: base.join("repo"), prunable: false, locked: false }];
+        let known = [Known {
+            path: base.join("repo"),
+            prunable: false,
+            locked: false,
+        }];
 
-        let both_gone = [base.join("gone/a/src/lib.rs"), base.join("gone/b/src/lib.rs")];
+        let both_gone = [
+            base.join("gone/a/src/lib.rs"),
+            base.join("gone/b/src/lib.rs"),
+        ];
         assert_eq!(
             verdict(&both_gone, &known),
             Some((base.join("gone"), Certainty::SourcesGone))
@@ -245,10 +285,17 @@ mod tests {
         fs::write(base.join("other-project/src/lib.rs"), "").unwrap();
 
         build_dir(&base.join("targets/live"), &base.join("repo/src/lib.rs"));
-        build_dir(&base.join("targets/old"), &base.join("old-feature/src/lib.rs"));
-        build_dir(&base.join("targets/foreign"), &base.join("other-project/src/lib.rs"));
+        build_dir(
+            &base.join("targets/old"),
+            &base.join("old-feature/src/lib.rs"),
+        );
+        build_dir(
+            &base.join("targets/foreign"),
+            &base.join("other-project/src/lib.rs"),
+        );
         let intermediate_only = base.join("targets/intermediate");
-        fs::create_dir_all(intermediate_only.join("debug/build/itoa/0123456789abcdef/out")).unwrap();
+        fs::create_dir_all(intermediate_only.join("debug/build/itoa/0123456789abcdef/out"))
+            .unwrap();
         fs::write(intermediate_only.join(".rustc_info.json"), "{}").unwrap();
         fs::write(
             intermediate_only.join("debug/build/itoa/0123456789abcdef/out/itoa.d"),

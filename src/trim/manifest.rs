@@ -38,7 +38,10 @@ impl Site {
             .table
             .iter()
             .map(|part| {
-                if part.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+                if part
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+                {
                     part.clone()
                 } else {
                     format!("'{part}'")
@@ -49,7 +52,10 @@ impl Site {
     }
 
     pub fn request(&self) -> Request {
-        Request { features: self.features.clone(), default_features: self.default_features.unwrap_or(true) }
+        Request {
+            features: self.features.clone(),
+            default_features: self.default_features.unwrap_or(true),
+        }
     }
 }
 
@@ -63,51 +69,65 @@ const TABLES: [(&str, Kind); 5] = [
 
 /// Lists every dependency declaration of the manifest at `path` with contents `text`.
 pub fn sites(path: &Path, text: &str) -> Result<Vec<Site>, String> {
-    let document = toml_edit::Document::parse(text).map_err(|err| format!("{}: {err}", path.display()))?;
+    let document =
+        toml_edit::Document::parse(text).map_err(|err| format!("{}: {err}", path.display()))?;
     let root = document.as_table();
     let mut sites = Vec::new();
     let line_of = |offset: usize| text[..offset.min(text.len())].matches('\n').count() + 1;
-    let mut collect = |table: &dyn TableLike, keys: Vec<String>, kind: Kind, workspace_entry: bool| {
-        for (key, item) in table.iter() {
-            let line = table
-                .key(key)
-                .and_then(|k| k.span())
-                .or_else(|| item.span())
-                .map_or(0, |span| line_of(span.start));
-            let mut site = Site {
-                manifest: path.to_path_buf(),
-                table: keys.clone(),
-                key: key.to_owned(),
-                package: key.to_owned(),
-                kind,
-                workspace_entry,
-                inherits: false,
-                features: Vec::new(),
-                default_features: None,
-                optional: false,
-                local: false,
-                line,
-            };
-            if let Some(entry) = item.as_table_like() {
-                if let Some(package) = entry.get("package").and_then(Item::as_str) {
-                    site.package = package.to_owned();
+    let mut collect =
+        |table: &dyn TableLike, keys: Vec<String>, kind: Kind, workspace_entry: bool| {
+            for (key, item) in table.iter() {
+                let line = table
+                    .key(key)
+                    .and_then(|k| k.span())
+                    .or_else(|| item.span())
+                    .map_or(0, |span| line_of(span.start));
+                let mut site = Site {
+                    manifest: path.to_path_buf(),
+                    table: keys.clone(),
+                    key: key.to_owned(),
+                    package: key.to_owned(),
+                    kind,
+                    workspace_entry,
+                    inherits: false,
+                    features: Vec::new(),
+                    default_features: None,
+                    optional: false,
+                    local: false,
+                    line,
+                };
+                if let Some(entry) = item.as_table_like() {
+                    if let Some(package) = entry.get("package").and_then(Item::as_str) {
+                        site.package = package.to_owned();
+                    }
+                    site.inherits = entry
+                        .get("workspace")
+                        .and_then(Item::as_bool)
+                        .unwrap_or(false);
+                    site.features = entry
+                        .get("features")
+                        .and_then(Item::as_array)
+                        .map(|array| {
+                            array
+                                .iter()
+                                .filter_map(Value::as_str)
+                                .map(str::to_owned)
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    site.default_features = entry
+                        .get("default-features")
+                        .or_else(|| entry.get("default_features"))
+                        .and_then(Item::as_bool);
+                    site.optional = entry
+                        .get("optional")
+                        .and_then(Item::as_bool)
+                        .unwrap_or(false);
+                    site.local = entry.contains_key("path") || entry.contains_key("git");
                 }
-                site.inherits = entry.get("workspace").and_then(Item::as_bool).unwrap_or(false);
-                site.features = entry
-                    .get("features")
-                    .and_then(Item::as_array)
-                    .map(|array| array.iter().filter_map(Value::as_str).map(str::to_owned).collect())
-                    .unwrap_or_default();
-                site.default_features = entry
-                    .get("default-features")
-                    .or_else(|| entry.get("default_features"))
-                    .and_then(Item::as_bool);
-                site.optional = entry.get("optional").and_then(Item::as_bool).unwrap_or(false);
-                site.local = entry.contains_key("path") || entry.contains_key("git");
+                sites.push(site);
             }
-            sites.push(site);
-        }
-    };
+        };
     for (name, kind) in TABLES {
         if let Some(table) = root.get(name).and_then(Item::as_table_like) {
             collect(table, vec![name.to_owned()], kind, false);
@@ -115,10 +135,17 @@ pub fn sites(path: &Path, text: &str) -> Result<Vec<Site>, String> {
     }
     if let Some(targets) = root.get("target").and_then(Item::as_table_like) {
         for (platform, item) in targets.iter() {
-            let Some(platform_table) = item.as_table_like() else { continue };
+            let Some(platform_table) = item.as_table_like() else {
+                continue;
+            };
             for (name, kind) in TABLES {
                 if let Some(table) = platform_table.get(name).and_then(Item::as_table_like) {
-                    collect(table, vec!["target".to_owned(), platform.to_owned(), name.to_owned()], kind, false);
+                    collect(
+                        table,
+                        vec!["target".to_owned(), platform.to_owned(), name.to_owned()],
+                        kind,
+                        false,
+                    );
                 }
             }
         }
@@ -129,20 +156,33 @@ pub fn sites(path: &Path, text: &str) -> Result<Vec<Site>, String> {
         .and_then(|workspace| workspace.get("dependencies"))
         .and_then(Item::as_table_like)
     {
-        collect(table, vec!["workspace".to_owned(), "dependencies".to_owned()], Kind::Normal, true);
+        collect(
+            table,
+            vec!["workspace".to_owned(), "dependencies".to_owned()],
+            Kind::Normal,
+            true,
+        );
     }
     Ok(sites)
 }
 
 /// Rewrites the declaration `site` in `text` so it requests `request`.
 pub fn edit(text: &str, site: &Site, request: &Request) -> Result<String, String> {
-    let mut document: DocumentMut = text.parse().map_err(|err| format!("{}: {err}", site.manifest.display()))?;
+    let mut document: DocumentMut = text
+        .parse()
+        .map_err(|err| format!("{}: {err}", site.manifest.display()))?;
     let mut table: &mut dyn TableLike = document.as_table_mut();
     for key in &site.table {
         table = table
             .get_mut(key)
             .and_then(Item::as_table_like_mut)
-            .ok_or_else(|| format!("{} has no table {}", site.manifest.display(), site.table_label()))?;
+            .ok_or_else(|| {
+                format!(
+                    "{} has no table {}",
+                    site.manifest.display(),
+                    site.table_label()
+                )
+            })?;
     }
     let item = table
         .get_mut(&site.key)
@@ -152,16 +192,38 @@ pub fn edit(text: &str, site: &Site, request: &Request) -> Result<String, String
     // The space before the closing brace of an inline table belongs to its last value.
     let closing = item.as_inline_table().and_then(|table| {
         let (key, value) = table.iter().last()?;
-        Some((key.to_owned(), value.decor().suffix().and_then(|raw| raw.as_str()).unwrap_or("").to_owned()))
+        Some((
+            key.to_owned(),
+            value
+                .decor()
+                .suffix()
+                .and_then(|raw| raw.as_str())
+                .unwrap_or("")
+                .to_owned(),
+        ))
     });
 
     if item.as_table_like().is_none() {
         // A plain version string becomes an inline table.
         let Some(value) = item.as_value().cloned() else {
-            return Err(format!("unsupported declaration of {} in {}", site.key, site.manifest.display()));
+            return Err(format!(
+                "unsupported declaration of {} in {}",
+                site.key,
+                site.manifest.display()
+            ));
         };
-        let prefix = value.decor().prefix().and_then(|raw| raw.as_str()).unwrap_or(" ").to_owned();
-        let suffix = value.decor().suffix().and_then(|raw| raw.as_str()).unwrap_or("").to_owned();
+        let prefix = value
+            .decor()
+            .prefix()
+            .and_then(|raw| raw.as_str())
+            .unwrap_or(" ")
+            .to_owned();
+        let suffix = value
+            .decor()
+            .suffix()
+            .and_then(|raw| raw.as_str())
+            .unwrap_or("")
+            .to_owned();
         let mut version = value;
         version.decor_mut().clear();
         let mut inline = InlineTable::new();
@@ -172,9 +234,13 @@ pub fn edit(text: &str, site: &Site, request: &Request) -> Result<String, String
         *item = Item::Value(replacement);
     }
     let inline = item.is_inline_table();
-    let entry = item
-        .as_table_like_mut()
-        .ok_or_else(|| format!("unsupported declaration of {} in {}", site.key, site.manifest.display()))?;
+    let entry = item.as_table_like_mut().ok_or_else(|| {
+        format!(
+            "unsupported declaration of {} in {}",
+            site.key,
+            site.manifest.display()
+        )
+    })?;
 
     if request.features.is_empty() {
         entry.remove("features");
@@ -240,9 +306,17 @@ fn place_after_version(table: &mut InlineTable) {
 /// array over several lines, a comment after an entry belongs to that entry and leaves with it.
 fn rewrite_array(array: &mut Array, wanted: &[String]) {
     let prefix_of = |array: &Array, index: usize| -> String {
-        array.get(index).and_then(|value| value.decor().prefix()).and_then(|raw| raw.as_str()).unwrap_or("").to_owned()
+        array
+            .get(index)
+            .and_then(|value| value.decor().prefix())
+            .and_then(|raw| raw.as_str())
+            .unwrap_or("")
+            .to_owned()
     };
-    let old: Vec<Option<String>> = array.iter().map(|value| value.as_str().map(str::to_owned)).collect();
+    let old: Vec<Option<String>> = array
+        .iter()
+        .map(|value| value.as_str().map(str::to_owned))
+        .collect();
     let first_prefix = prefix_of(array, 0);
     let multiline = (0..old.len()).any(|index| prefix_of(array, index).contains('\n'));
     let removed: Vec<usize> = old
@@ -259,17 +333,25 @@ fn rewrite_array(array: &mut Array, wanted: &[String]) {
         .or_else(|| old.len().checked_sub(1))
         .and_then(|index| layout(&prefix_of(array, index)))
         .unwrap_or_else(|| "\n    ".to_owned());
-    let insert_at = removed.first().copied().unwrap_or(old.len() - removed.len());
+    let insert_at = removed
+        .first()
+        .copied()
+        .unwrap_or(old.len() - removed.len());
     for &index in removed.iter().rev() {
         if multiline {
             // Text before the first line break of a prefix is the comment of the entry before it.
             let own = prefix_of(array, index);
             let previous_comment = own.split('\n').next().unwrap_or("").to_owned();
-            let rest = |text: &str| text.find('\n').map_or_else(String::new, |at| text[at..].to_owned());
+            let rest = |text: &str| {
+                text.find('\n')
+                    .map_or_else(String::new, |at| text[at..].to_owned())
+            };
             if index + 1 < array.len() {
                 let next = prefix_of(array, index + 1);
                 if let Some(value) = array.get_mut(index + 1) {
-                    value.decor_mut().set_prefix(format!("{previous_comment}{}", rest(&next)));
+                    value
+                        .decor_mut()
+                        .set_prefix(format!("{previous_comment}{}", rest(&next)));
                 }
             } else {
                 let trailing = array.trailing().as_str().unwrap_or("").to_owned();
@@ -278,13 +360,20 @@ fn rewrite_array(array: &mut Array, wanted: &[String]) {
         }
         array.remove(index);
     }
-    let added: Vec<&String> = wanted.iter().filter(|feature| !old.iter().any(|value| value.as_ref() == Some(*feature))).collect();
+    let added: Vec<&String> = wanted
+        .iter()
+        .filter(|feature| !old.iter().any(|value| value.as_ref() == Some(*feature)))
+        .collect();
     for (offset, feature) in added.iter().enumerate() {
         let mut value = Value::from(feature.as_str());
         let prefix = if multiline {
             // The comment of the entry before the insertion point stays right after that entry.
             let at = insert_at + offset;
-            let carrier = if at < array.len() { prefix_of(array, at) } else { array.trailing().as_str().unwrap_or("").to_owned() };
+            let carrier = if at < array.len() {
+                prefix_of(array, at)
+            } else {
+                array.trailing().as_str().unwrap_or("").to_owned()
+            };
             let comment = carrier.split('\n').next().unwrap_or("").to_owned();
             if !comment.is_empty() && carrier.contains('\n') {
                 let rest = carrier[comment.len()..].to_owned();
@@ -295,7 +384,14 @@ fn rewrite_array(array: &mut Array, wanted: &[String]) {
                     None => array.set_trailing(rest),
                 }
             }
-            format!("{}{template}", if carrier.contains('\n') { comment } else { String::new() })
+            format!(
+                "{}{template}",
+                if carrier.contains('\n') {
+                    comment
+                } else {
+                    String::new()
+                }
+            )
         } else if array.is_empty() && offset == 0 {
             String::new()
         } else {
@@ -328,9 +424,17 @@ pub fn changed_lines(before: &str, after: &str) -> (usize, Vec<String>, Vec<Stri
         .take_while(|(a, b)| a == b)
         .count();
     // A pure insertion or deletion shows the line before it, so both sides have context.
-    let prefix = if prefix > 0 && (old.len() - suffix == prefix || new.len() - suffix == prefix) { prefix - 1 } else { prefix };
+    let prefix = if prefix > 0 && (old.len() - suffix == prefix || new.len() - suffix == prefix) {
+        prefix - 1
+    } else {
+        prefix
+    };
     let take = |lines: &[&str]| lines.iter().map(|line| (*line).to_owned()).collect();
-    (prefix + 1, take(&old[prefix..old.len() - suffix]), take(&new[prefix..new.len() - suffix]))
+    (
+        prefix + 1,
+        take(&old[prefix..old.len() - suffix]),
+        take(&new[prefix..new.len() - suffix]),
+    )
 }
 
 #[cfg(test)]
@@ -369,7 +473,10 @@ shared = { version = "2", features = ["all"] }
 "#;
 
     fn request(features: &[&str], default_features: bool) -> Request {
-        Request { features: features.iter().map(|f| (*f).to_owned()).collect(), default_features }
+        Request {
+            features: features.iter().map(|f| (*f).to_owned()).collect(),
+            default_features,
+        }
     }
 
     fn site(key: &str) -> super::Site {
@@ -383,10 +490,22 @@ shared = { version = "2", features = ["all"] }
     #[test]
     fn lists_declarations_with_renames_targets_and_inheritance() {
         let all = sites(Path::new("Cargo.toml"), MANIFEST).unwrap();
-        let keys: Vec<(&str, usize)> = all.iter().map(|site| (site.key.as_str(), site.line)).collect();
+        let keys: Vec<(&str, usize)> = all
+            .iter()
+            .map(|site| (site.key.as_str(), site.line))
+            .collect();
         assert_eq!(
             keys,
-            [("tokio", 7), ("serde", 8), ("http-client", 9), ("shared", 10), ("local", 11), ("regex", 13), ("nix", 22), ("shared", 25)]
+            [
+                ("tokio", 7),
+                ("serde", 8),
+                ("http-client", 9),
+                ("shared", 10),
+                ("local", 11),
+                ("regex", 13),
+                ("nix", 22),
+                ("shared", 25)
+            ]
         );
         let renamed = &all[2];
         assert_eq!(renamed.package, "reqwest");
@@ -402,32 +521,57 @@ shared = { version = "2", features = ["all"] }
         let text = edit(MANIFEST, &site("tokio"), &request(&["macros", "rt"], true)).unwrap();
         let (line, before, after) = changed_lines(MANIFEST, &text);
         assert_eq!(line, 7);
-        assert_eq!(before, [r#"tokio = { version = "1", features = ["full"] } # keep in sync"#]);
-        assert_eq!(after, [r#"tokio = { version = "1", features = ["macros", "rt"] } # keep in sync"#]);
+        assert_eq!(
+            before,
+            [r#"tokio = { version = "1", features = ["full"] } # keep in sync"#]
+        );
+        assert_eq!(
+            after,
+            [r#"tokio = { version = "1", features = ["macros", "rt"] } # keep in sync"#]
+        );
     }
 
     #[test]
     fn turns_off_default_features_after_the_version() {
         let text = edit(MANIFEST, &site("http-client"), &request(&["json"], false)).unwrap();
         let (_, _, after) = changed_lines(MANIFEST, &text);
-        assert_eq!(after, [r#"http-client = { package = "reqwest", version = "0.12", default-features = false, features = ["json"] }"#]);
+        assert_eq!(
+            after,
+            [
+                r#"http-client = { package = "reqwest", version = "0.12", default-features = false, features = ["json"] }"#
+            ]
+        );
 
         let text = edit(MANIFEST, &site("serde"), &request(&["std"], false)).unwrap();
         let (_, _, after) = changed_lines(MANIFEST, &text);
-        assert_eq!(after, [r#"serde = { version = "1", default-features = false, features = ["std"] }"#]);
+        assert_eq!(
+            after,
+            [r#"serde = { version = "1", default-features = false, features = ["std"] }"#]
+        );
 
         let text = edit(MANIFEST, &site("nix"), &request(&["fs"], false)).unwrap();
         let (_, _, after) = changed_lines(MANIFEST, &text);
-        assert_eq!(after, [r#"nix = { version = "0.29", default-features = false, features = ["fs"] }"#]);
+        assert_eq!(
+            after,
+            [r#"nix = { version = "0.29", default-features = false, features = ["fs"] }"#]
+        );
     }
 
     #[test]
     fn edits_multiline_arrays_in_table_form() {
-        let text = edit(MANIFEST, &site("regex"), &request(&["std", "unicode-perl"], false)).unwrap();
+        let text = edit(
+            MANIFEST,
+            &site("regex"),
+            &request(&["std", "unicode-perl"], false),
+        )
+        .unwrap();
         let (line, before, after) = changed_lines(MANIFEST, &text);
         assert_eq!(line, 17);
         assert_eq!(before, ["    \"unicode\",", "    \"perf\",", "]"]);
-        assert_eq!(after, ["    \"unicode-perl\",", "]", "default-features = false"]);
+        assert_eq!(
+            after,
+            ["    \"unicode-perl\",", "]", "default-features = false"]
+        );
         assert!(text.contains("\"std\",  # always"));
     }
 
@@ -447,34 +591,68 @@ mixed = { version = "1", features = [
 [dependencies.futures]
 version = "0.3"
 "#;
-        let find = |key: &str| sites(Path::new("Cargo.toml"), manifest).unwrap().into_iter().find(|site| site.key == key).unwrap();
+        let find = |key: &str| {
+            sites(Path::new("Cargo.toml"), manifest)
+                .unwrap()
+                .into_iter()
+                .find(|site| site.key == key)
+                .unwrap()
+        };
 
         let text = edit(manifest, &find("console"), &request(&[], false)).unwrap();
-        assert_eq!(changed_lines(manifest, &text).2, [r#"console = { version = "0.16", default-features = false }"#]);
+        assert_eq!(
+            changed_lines(manifest, &text).2,
+            [r#"console = { version = "0.16", default-features = false }"#]
+        );
 
         let text = edit(manifest, &find("tokio"), &request(&["sync"], true)).unwrap();
-        assert!(text.contains("features = [\n    \"sync\",\n] } # trailing comment\n"), "{text}");
-        assert!(text.contains("tokio = { version = \"1\", features = [\n    \"sync\",\n] }"), "{text}");
+        assert!(
+            text.contains("features = [\n    \"sync\",\n] } # trailing comment\n"),
+            "{text}"
+        );
+        assert!(
+            text.contains("tokio = { version = \"1\", features = [\n    \"sync\",\n] }"),
+            "{text}"
+        );
 
         let text = edit(manifest, &find("mixed"), &request(&["a", "c", "b"], true)).unwrap();
-        assert!(text.contains("    \"a\", # keep me\n    \"c\",\n    \"b\",\n] }"), "{text}");
+        assert!(
+            text.contains("    \"a\", # keep me\n    \"c\",\n    \"b\",\n] }"),
+            "{text}"
+        );
 
         let text = edit(manifest, &find("futures"), &request(&["std"], false)).unwrap();
         let (line, before, after) = changed_lines(manifest, &text);
         assert_eq!(line, 13);
         assert_eq!(before, [r#"version = "0.3""#]);
-        assert_eq!(after, [r#"version = "0.3""#, r#"features = ["std"]"#, "default-features = false"]);
+        assert_eq!(
+            after,
+            [
+                r#"version = "0.3""#,
+                r#"features = ["std"]"#,
+                "default-features = false"
+            ]
+        );
     }
 
     #[test]
     fn inherited_entries_only_change_their_own_features() {
         let text = edit(MANIFEST, &site("shared"), &request(&["one"], false)).unwrap();
         let (_, _, after) = changed_lines(MANIFEST, &text);
-        assert_eq!(after, [r#"shared = { workspace = true, features = ["one"] }"#]);
+        assert_eq!(
+            after,
+            [r#"shared = { workspace = true, features = ["one"] }"#]
+        );
 
-        let workspace_entry = sites(Path::new("Cargo.toml"), MANIFEST).unwrap().pop().unwrap();
+        let workspace_entry = sites(Path::new("Cargo.toml"), MANIFEST)
+            .unwrap()
+            .pop()
+            .unwrap();
         let text = edit(MANIFEST, &workspace_entry, &request(&[], true)).unwrap();
         let (line, _, after) = changed_lines(MANIFEST, &text);
-        assert_eq!((line, after), (25, vec![r#"shared = { version = "2" }"#.to_owned()]));
+        assert_eq!(
+            (line, after),
+            (25, vec![r#"shared = { version = "2" }"#.to_owned()])
+        );
     }
 }

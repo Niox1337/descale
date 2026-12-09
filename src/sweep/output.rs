@@ -33,26 +33,39 @@ pub fn plan_text(sweep: &Sweep, home: Option<&Path>, color: bool) -> String {
     let worktrees = plural(sweep.worktrees.len(), "worktree", "worktrees");
     let total = sweep.selected_bytes();
     if sweep.selected().next().is_none() {
-        let _ = writeln!(out, "{}", styles.paint(styles.headline, &format!("Nothing to sweep in {worktrees}")));
+        let _ = writeln!(
+            out,
+            "{}",
+            styles.paint(styles.headline, &format!("Nothing to sweep in {worktrees}"))
+        );
     } else {
         let parts: Vec<String> = Category::ALL
             .iter()
             .map(|category| (category, category_bytes(sweep, *category)))
             .filter(|(_, bytes)| *bytes > 0)
-            .map(|(category, bytes)| format!("{} {}", format_bytes(bytes), category_label(*category)))
+            .map(|(category, bytes)| {
+                format!("{} {}", format_bytes(bytes), category_label(*category))
+            })
             .collect();
         let breakdown = if parts.is_empty() {
             String::new()
         } else {
             format!(" ({})", parts.join(", "))
         };
-        let headline = format!("Sweep found {} stale in {worktrees}{breakdown}", format_bytes(total));
+        let headline = format!(
+            "Sweep found {} stale in {worktrees}{breakdown}",
+            format_bytes(total)
+        );
         let _ = writeln!(out, "{}", styles.paint(styles.headline, &headline));
     }
 
     if let Some(parent) = common_parent(&sweep.worktrees) {
         if sweep.items.iter().any(|item| item.worktree.is_some()) {
-            let _ = writeln!(out, "Worktrees are shown relative to {}", display_path(&parent, home));
+            let _ = writeln!(
+                out,
+                "Worktrees are shown relative to {}",
+                display_path(&parent, home)
+            );
         }
     }
     incremental_table(&mut out, sweep, home, &styles);
@@ -85,7 +98,12 @@ pub fn plan_text(sweep: &Sweep, home: Option<&Path>, color: bool) -> String {
     if !sweep.skipped.is_empty() {
         let _ = writeln!(out, "\n{}", styles.paint(styles.section, "Skipped"));
         for skipped in &sweep.skipped {
-            let _ = writeln!(out, "  {}  {}", display_path(&skipped.path, home), skipped.reason);
+            let _ = writeln!(
+                out,
+                "  {}  {}",
+                display_path(&skipped.path, home),
+                skipped.reason
+            );
         }
     }
     if sweep.unreadable > 0 {
@@ -120,9 +138,16 @@ pub fn final_text(sweep: &Sweep, home: Option<&Path>, color: bool) -> String {
     if count == 0 {
         return out;
     }
-    let what = format!("{} ({})", selection_summary(sweep), format_bytes(sweep.selected_bytes()));
+    let what = format!(
+        "{} ({})",
+        selection_summary(sweep),
+        format_bytes(sweep.selected_bytes())
+    );
     if sweep.dry_run {
-        let _ = writeln!(out, "\nDry run, nothing was removed. Run without --dry-run to remove {what}.");
+        let _ = writeln!(
+            out,
+            "\nDry run, nothing was removed. Run without --dry-run to remove {what}."
+        );
         return out;
     }
     if sweep.confirmed == Some(false) {
@@ -131,15 +156,30 @@ pub fn final_text(sweep: &Sweep, home: Option<&Path>, color: bool) -> String {
     }
     let removed: Vec<&Item> = sweep.removed().collect();
     let bytes: u64 = removed.iter().map(|item| item.freed).sum();
-    let line = format!("Removed {} ({} allocated).", summary(&removed), format_bytes(bytes));
+    let line = format!(
+        "Removed {} ({} allocated).",
+        summary(&removed),
+        format_bytes(bytes)
+    );
     let _ = writeln!(out, "\n{}", styles.paint(styles.headline, &line));
-    let failed: Vec<&Item> = sweep.selected().filter(|item| item.error.is_some()).collect();
+    let failed: Vec<&Item> = sweep
+        .selected()
+        .filter(|item| item.error.is_some())
+        .collect();
     if !failed.is_empty() {
         let heading = format!("Kept {}", plural(failed.len(), "item", "items"));
         let _ = writeln!(out, "\n{}", styles.paint(styles.warn, &heading));
         for item in failed {
-            let path = item.paths.first().map(|path| display_path(path, home)).unwrap_or_default();
-            let _ = writeln!(out, "  {path}  {}", item.error.as_deref().unwrap_or_default());
+            let path = item
+                .paths
+                .first()
+                .map(|path| display_path(path, home))
+                .unwrap_or_default();
+            let _ = writeln!(
+                out,
+                "  {path}  {}",
+                item.error.as_deref().unwrap_or_default()
+            );
         }
     }
     out
@@ -161,11 +201,28 @@ pub fn selection_summary(sweep: &Sweep) -> String {
 }
 
 fn summary(items: &[&Item]) -> String {
-    let count = |category| items.iter().filter(|item| item.category == category).count();
+    let count = |category| {
+        items
+            .iter()
+            .filter(|item| item.category == category)
+            .count()
+    };
     let parts: Vec<String> = [
-        (count(Category::Obsolete), "dependency unit", "dependency units"),
-        (count(Category::Incremental), "incremental directory", "incremental directories"),
-        (count(Category::Leftover), "build directory", "build directories"),
+        (
+            count(Category::Obsolete),
+            "dependency unit",
+            "dependency units",
+        ),
+        (
+            count(Category::Incremental),
+            "incremental directory",
+            "incremental directories",
+        ),
+        (
+            count(Category::Leftover),
+            "build directory",
+            "build directories",
+        ),
     ]
     .into_iter()
     .filter(|(count, _, _)| *count > 0)
@@ -223,8 +280,16 @@ fn limited_table<const N: usize>(
     styles: &Styles,
 ) {
     rows.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
-    let rest: Vec<u64> = rows.iter().skip(MAX_ROWS).map(|(bytes, _)| *bytes).collect();
-    let shown: Vec<[String; N]> = rows.into_iter().take(MAX_ROWS).map(|(_, row)| row).collect();
+    let rest: Vec<u64> = rows
+        .iter()
+        .skip(MAX_ROWS)
+        .map(|(bytes, _)| *bytes)
+        .collect();
+    let shown: Vec<[String; N]> = rows
+        .into_iter()
+        .take(MAX_ROWS)
+        .map(|(_, row)| row)
+        .collect();
     table(out, header, &shown, right_aligned, styles);
     if !rest.is_empty() {
         let _ = writeln!(
@@ -241,11 +306,23 @@ fn incremental_table(out: &mut String, sweep: &Sweep, home: Option<&Path>, style
         .selected()
         .filter_map(|item| {
             let (krate, profile, state) = match &item.detail {
-                Detail::Stale { krate, days: 0, profile } => (krate, profile, "unused for less than a day".to_owned()),
-                Detail::Stale { krate, days, profile } => {
-                    (krate, profile, format!("unused for {}", plural(*days as usize, "day", "days")))
+                Detail::Stale {
+                    krate,
+                    days: 0,
+                    profile,
+                } => (krate, profile, "unused for less than a day".to_owned()),
+                Detail::Stale {
+                    krate,
+                    days,
+                    profile,
+                } => (
+                    krate,
+                    profile,
+                    format!("unused for {}", plural(*days as usize, "day", "days")),
+                ),
+                Detail::Superseded { krate, profile } => {
+                    (krate, profile, "superseded session".to_owned())
                 }
-                Detail::Superseded { krate, profile } => (krate, profile, "superseded session".to_owned()),
                 _ => return None,
             };
             Some((
@@ -263,7 +340,11 @@ fn incremental_table(out: &mut String, sweep: &Sweep, home: Option<&Path>, style
     if rows.is_empty() {
         return;
     }
-    let _ = writeln!(out, "\n{}", styles.paint(styles.section, "Stale incremental data"));
+    let _ = writeln!(
+        out,
+        "\n{}",
+        styles.paint(styles.section, "Stale incremental data")
+    );
     limited_table(
         out,
         &["WORKTREE", "PROFILE", "CRATE", "STATE", "SIZE"],
@@ -276,8 +357,18 @@ fn incremental_table(out: &mut String, sweep: &Sweep, home: Option<&Path>, style
 fn obsolete_table(out: &mut String, sweep: &Sweep, home: Option<&Path>, styles: &Styles) {
     let mut grouped: BTreeMap<(String, String, String, String), (u64, usize)> = BTreeMap::new();
     for item in sweep.selected() {
-        if let Detail::Obsolete { krate, version, profile } = &item.detail {
-            let key = (worktree_cell(sweep, item, home), profile.clone(), krate.clone(), version.clone());
+        if let Detail::Obsolete {
+            krate,
+            version,
+            profile,
+        } = &item.detail
+        {
+            let key = (
+                worktree_cell(sweep, item, home),
+                profile.clone(),
+                krate.clone(),
+                version.clone(),
+            );
             let entry = grouped.entry(key).or_default();
             entry.0 += item.bytes;
             entry.1 += 1;
@@ -289,13 +380,26 @@ fn obsolete_table(out: &mut String, sweep: &Sweep, home: Option<&Path>, styles: 
     let rows: Vec<(u64, [String; 6])> = grouped
         .into_iter()
         .map(|((worktree, profile, krate, version), (bytes, units))| {
-            (bytes, [worktree, profile, krate, version, units.to_string(), format_bytes(bytes)])
+            (
+                bytes,
+                [
+                    worktree,
+                    profile,
+                    krate,
+                    version,
+                    units.to_string(),
+                    format_bytes(bytes),
+                ],
+            )
         })
         .collect();
     let _ = writeln!(
         out,
         "\n{}",
-        styles.paint(styles.section, "Obsolete dependency builds, versions no worktree resolves to")
+        styles.paint(
+            styles.section,
+            "Obsolete dependency builds, versions no worktree resolves to"
+        )
     );
     limited_table(
         out,
@@ -311,20 +415,38 @@ fn leftover_table(out: &mut String, sweep: &Sweep, home: Option<&Path>, styles: 
         .items
         .iter()
         .filter_map(|item| {
-            let Detail::Leftover { source, certainty, recent } = &item.detail else {
+            let Detail::Leftover {
+                source,
+                certainty,
+                recent,
+            } = &item.detail
+            else {
                 return None;
             };
             let state = match (certainty, recent, item.selected) {
                 (Certainty::Removed, false, _) => "git lists the worktree as missing",
-                (Certainty::Removed, true, _) => "git lists the worktree as missing, recently used, kept",
+                (Certainty::Removed, true, _) => {
+                    "git lists the worktree as missing, recently used, kept"
+                }
                 (Certainty::SourcesGone, true, _) => "sources deleted, recently used, kept",
                 (Certainty::SourcesGone, false, true) => "sources deleted",
-                (Certainty::SourcesGone, false, false) => "sources deleted, kept without --include-unmatched",
+                (Certainty::SourcesGone, false, false) => {
+                    "sources deleted, kept without --include-unmatched"
+                }
             };
-            let path = item.paths.first().map(|path| display_path(path, home)).unwrap_or_default();
+            let path = item
+                .paths
+                .first()
+                .map(|path| display_path(path, home))
+                .unwrap_or_default();
             Some((
                 item.bytes,
-                [path, display_path(source, home), state.to_owned(), format_bytes(item.bytes)],
+                [
+                    path,
+                    display_path(source, home),
+                    state.to_owned(),
+                    format_bytes(item.bytes),
+                ],
             ))
         })
         .collect();
@@ -421,7 +543,11 @@ fn item_json(item: &Item) -> Value {
         "worktree": item.worktree.as_ref().map(|path| plain(path)),
     });
     match &item.detail {
-        Detail::Stale { krate, days, profile } => {
+        Detail::Stale {
+            krate,
+            days,
+            profile,
+        } => {
             value["crate"] = json!(krate);
             value["profile"] = json!(profile);
             value["state"] = json!("stale");
@@ -432,12 +558,20 @@ fn item_json(item: &Item) -> Value {
             value["profile"] = json!(profile);
             value["state"] = json!("superseded_session");
         }
-        Detail::Obsolete { krate, version, profile } => {
+        Detail::Obsolete {
+            krate,
+            version,
+            profile,
+        } => {
             value["crate"] = json!(krate);
             value["version"] = json!(version);
             value["profile"] = json!(profile);
         }
-        Detail::Leftover { source, certainty, recent } => {
+        Detail::Leftover {
+            source,
+            certainty,
+            recent,
+        } => {
             value["built_from"] = json!(plain(source));
             value["state"] = json!(match certainty {
                 Certainty::Removed => "worktree_missing",

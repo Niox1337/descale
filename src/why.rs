@@ -60,7 +60,10 @@ pub fn run(ctx: &Context, package: Option<&str>) -> Result<Outcome, Error> {
                 continue;
             }
         };
-        let canonical = dirs.build.canonicalize().unwrap_or_else(|_| dirs.build.clone());
+        let canonical = dirs
+            .build
+            .canonicalize()
+            .unwrap_or_else(|_| dirs.build.clone());
         let shared_with = owners
             .iter()
             .find(|(owned, _)| *owned == canonical)
@@ -69,7 +72,11 @@ pub fn run(ctx: &Context, package: Option<&str>) -> Result<Outcome, Error> {
             owners.push((canonical, entries.len()));
             let mut units = collect_units(&dirs.build, &mut walker);
             diff::settle_actions(&mut units);
-            let start = if ctx.dir.starts_with(&worktree.path) { &ctx.dir } else { &worktree.path };
+            let start = if ctx.dir.starts_with(&worktree.path) {
+                &ctx.dir
+            } else {
+                &worktree.path
+            };
             let config = env::ConfigEnv::load(start);
             let lookup = |var: &str| config.value(var, std::env::var(var).ok());
             let scope = Scope {
@@ -92,7 +99,10 @@ pub fn run(ctx: &Context, package: Option<&str>) -> Result<Outcome, Error> {
     }
 
     if entries.is_empty() {
-        let reason = skipped.first().map_or_else(|| "no worktree found".to_owned(), |skipped| skipped.reason.clone());
+        let reason = skipped.first().map_or_else(
+            || "no worktree found".to_owned(),
+            |skipped| skipped.reason.clone(),
+        );
         return Err(Error::Io {
             context: "nothing to analyze".to_owned(),
             source: io::Error::new(io::ErrorKind::NotFound, reason),
@@ -113,7 +123,10 @@ pub fn run(ctx: &Context, package: Option<&str>) -> Result<Outcome, Error> {
                 context: format!("no package named {package}"),
                 source: io::Error::new(
                     io::ErrorKind::NotFound,
-                    format!("it is not in the build directories of {}", worktree_count(&entries)),
+                    format!(
+                        "it is not in the build directories of {}",
+                        worktree_count(&entries)
+                    ),
                 ),
             });
         }
@@ -124,12 +137,22 @@ pub fn run(ctx: &Context, package: Option<&str>) -> Result<Outcome, Error> {
         output::render(&why, true, output::terminal_width())
     };
     crate::ui::print(&text)?;
-    Ok(if why.has_findings() { Outcome::Findings } else { Outcome::Clean })
+    Ok(if why.has_findings() {
+        Outcome::Findings
+    } else {
+        Outcome::Clean
+    })
 }
 
 fn worktree_count(entries: &[Entry]) -> String {
-    let count = entries.iter().filter(|entry| entry.shared_with.is_none()).count();
-    format!("{count} {}", if count == 1 { "worktree" } else { "worktrees" })
+    let count = entries
+        .iter()
+        .filter(|entry| entry.shared_with.is_none())
+        .count();
+    format!(
+        "{count} {}",
+        if count == 1 { "worktree" } else { "worktrees" }
+    )
 }
 
 /// The Cargo workspace containing `dir` as the only worktree, for directories outside a git
@@ -189,7 +212,9 @@ fn collect_units(root: &Path, walker: &mut Walker) -> Vec<Unit> {
 
 /// Reads the fingerprints and artifacts of `units` on several threads, in order.
 fn read_all(units: &[(layout::UnitKey, Vec<PathBuf>)]) -> Vec<Option<fingerprint::UnitFiles>> {
-    let threads = thread::available_parallelism().map_or(1, |count| count.get()).min(READ_PARALLELISM);
+    let threads = thread::available_parallelism()
+        .map_or(1, |count| count.get())
+        .min(READ_PARALLELISM);
     let chunk = units.len().div_ceil(threads).max(1);
     thread::scope(|scope| {
         let handles: Vec<_> = units
@@ -205,7 +230,11 @@ fn read_all(units: &[(layout::UnitKey, Vec<PathBuf>)]) -> Vec<Option<fingerprint
             .collect();
         handles
             .into_iter()
-            .flat_map(|(len, handle)| handle.join().unwrap_or_else(|_| (0..len).map(|_| None).collect()))
+            .flat_map(|(len, handle)| {
+                handle
+                    .join()
+                    .unwrap_or_else(|_| (0..len).map(|_| None).collect())
+            })
             .collect()
     })
 }
@@ -220,11 +249,9 @@ fn resolve_all(worktrees: &[Worktree]) -> Vec<Result<BuildDirs, String>> {
                 .map(|worktree| scope.spawn(|| resolve_one(worktree)))
                 .collect();
             for handle in handles {
-                results.push(
-                    handle
-                        .join()
-                        .unwrap_or_else(|_| Err("internal error while reading cargo metadata".to_owned())),
-                );
+                results.push(handle.join().unwrap_or_else(|_| {
+                    Err("internal error while reading cargo metadata".to_owned())
+                }));
             }
         });
     }

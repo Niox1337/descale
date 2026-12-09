@@ -78,7 +78,11 @@ pub fn repo_with_dependency(root: &Path) -> PathBuf {
         "[package]\nname = \"dep\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
     )
     .unwrap();
-    fs::write(dependency.join("src/lib.rs"), "pub fn value() -> u32 { 7 }\n").unwrap();
+    fs::write(
+        dependency.join("src/lib.rs"),
+        "pub fn value() -> u32 { 7 }\n",
+    )
+    .unwrap();
 
     let repo = sample_repo(root);
     let manifest = fs::read_to_string(repo.join("Cargo.toml")).unwrap();
@@ -87,7 +91,11 @@ pub fn repo_with_dependency(root: &Path) -> PathBuf {
         format!("{manifest}\n[dependencies]\ndep = {{ path = \"../dep\" }}\n"),
     )
     .unwrap();
-    fs::write(repo.join("src/lib.rs"), "pub fn answer() -> u32 { dep::value() + 35 }\n").unwrap();
+    fs::write(
+        repo.join("src/lib.rs"),
+        "pub fn answer() -> u32 { dep::value() + 35 }\n",
+    )
+    .unwrap();
     git(&repo, &["commit", "-q", "-a", "-m", "use the dependency"]);
     repo
 }
@@ -109,15 +117,30 @@ pub fn repo_with_vendored_dependency(root: &Path) -> PathBuf {
         "[package]\nname = \"foo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
     )
     .unwrap();
-    fs::write(repo.join("vendor/foo/src/lib.rs"), "pub fn value() -> u32 { 1 }\n").unwrap();
-    fs::write(repo.join("src/main.rs"), "fn main() { println!(\"value={}\", foo::value()); }\n").unwrap();
+    fs::write(
+        repo.join("vendor/foo/src/lib.rs"),
+        "pub fn value() -> u32 { 1 }\n",
+    )
+    .unwrap();
+    fs::write(
+        repo.join("src/main.rs"),
+        "fn main() { println!(\"value={}\", foo::value()); }\n",
+    )
+    .unwrap();
     fs::write(repo.join(".gitignore"), "target\n").unwrap();
     git(&repo, &["init", "-q", "-b", "main"]);
     git(&repo, &["add", "."]);
     git(&repo, &["commit", "-q", "-m", "initial"]);
     git(&repo, &["checkout", "-q", "-b", "feature"]);
-    fs::write(repo.join("vendor/foo/src/lib.rs"), "pub fn value() -> u32 { 2 }\n").unwrap();
-    git(&repo, &["commit", "-q", "-a", "-m", "change the vendored crate"]);
+    fs::write(
+        repo.join("vendor/foo/src/lib.rs"),
+        "pub fn value() -> u32 { 2 }\n",
+    )
+    .unwrap();
+    git(
+        &repo,
+        &["commit", "-q", "-a", "-m", "change the vendored crate"],
+    );
     git(&repo, &["checkout", "-q", "main"]);
     repo
 }

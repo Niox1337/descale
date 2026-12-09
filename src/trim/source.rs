@@ -51,9 +51,15 @@ pub struct SourceMap {
 impl SourceMap {
     /// Every name that the expansion of the macros in `invoked` can reach, following macros that
     /// invoke other macros of the crate.
-    pub fn reached_by_macros<'a>(&self, invoked: impl Iterator<Item = &'a str>) -> BTreeSet<String> {
+    pub fn reached_by_macros<'a>(
+        &self,
+        invoked: impl Iterator<Item = &'a str>,
+    ) -> BTreeSet<String> {
         let mut reached = BTreeSet::new();
-        let mut pending: Vec<String> = invoked.filter(|name| self.macro_refs.contains_key(*name)).map(str::to_owned).collect();
+        let mut pending: Vec<String> = invoked
+            .filter(|name| self.macro_refs.contains_key(*name))
+            .map(str::to_owned)
+            .collect();
         let mut seen: BTreeSet<String> = pending.iter().cloned().collect();
         while let Some(name) = pending.pop() {
             for target in self.macro_refs.get(&name).into_iter().flatten() {
@@ -205,11 +211,18 @@ pub fn scan(lib: &Path, extra: &[PathBuf], features: &[&str]) -> SourceMap {
     scanner.resolve_pending();
     scanner.resolve_impls();
     for path in extra {
-        let Ok(text) = fs::read_to_string(path) else { continue };
+        let Ok(text) = fs::read_to_string(path) else {
+            continue;
+        };
         for feature in features {
             let variable = format!("CARGO_FEATURE_{}", feature.to_uppercase().replace('-', "_"));
             if text.contains(&variable) {
-                scanner.map.features.entry((*feature).to_owned()).or_default().private_code += 1;
+                scanner
+                    .map
+                    .features
+                    .entry((*feature).to_owned())
+                    .or_default()
+                    .private_code += 1;
             }
         }
     }
@@ -221,12 +234,16 @@ fn rust_files(dir: &Path) -> Vec<PathBuf> {
     let mut files = Vec::new();
     let mut pending = vec![dir.to_path_buf()];
     while let Some(dir) = pending.pop() {
-        let Ok(entries) = fs::read_dir(&dir) else { continue };
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
         for entry in entries.flatten() {
             let path = entry.path();
             let name = entry.file_name();
             let name = name.to_string_lossy();
-            let Ok(kind) = entry.file_type() else { continue };
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
             if kind.is_dir() {
                 if !name.starts_with('.') && name != "target" {
                     pending.push(path);
@@ -282,9 +299,9 @@ impl Scanner {
         if let Some(definition) = self.defined.get(&(module.to_owned(), name.to_owned())) {
             return self.is_public_definition(module, name, *definition);
         }
-        self.defined
-            .iter()
-            .any(|((other, defined), definition)| defined == name && self.is_public_definition(other, name, *definition))
+        self.defined.iter().any(|((other, defined), definition)| {
+            defined == name && self.is_public_definition(other, name, *definition)
+        })
     }
 
     /// Decides what a conditional trait implementation means for its features. It is harmless
@@ -293,8 +310,11 @@ impl Scanner {
     /// implementing the trait without naming anything gated.
     fn resolve_impls(&mut self) {
         for record in std::mem::take(&mut self.impls) {
-            let private = |name: &String| !record.generics.contains(name) && self.is_private(&record.module, name);
-            let internal = private(&record.trait_name.clone().unwrap_or_default()) || record.types.iter().any(private);
+            let private = |name: &String| {
+                !record.generics.contains(name) && self.is_private(&record.module, name)
+            };
+            let internal = private(&record.trait_name.clone().unwrap_or_default())
+                || record.types.iter().any(private);
             // A public trait of this crate is only useful to code that names it, or that calls an
             // item bounded by it, so naming the trait counts as using the feature.
             let local_trait = record
@@ -328,7 +348,9 @@ impl Scanner {
         if !self.visited.insert(canonical) {
             return;
         }
-        let Ok(text) = fs::read_to_string(path) else { return };
+        let Ok(text) = fs::read_to_string(path) else {
+            return;
+        };
         self.map.files += 1;
         let tokens = Tokens::new(tokenize(&text, false));
         let mut ctx = ctx.clone();
@@ -372,7 +394,12 @@ impl Scanner {
                 }
                 j += 1;
             }
-            if takes_items && has_cfg && (wrapper.meta_param || !wrapper.features.is_empty() || !wrapper.negated.is_empty()) {
+            if takes_items
+                && has_cfg
+                && (wrapper.meta_param
+                    || !wrapper.features.is_empty()
+                    || !wrapper.negated.is_empty())
+            {
                 self.wrappers.insert(name.to_owned(), wrapper);
             }
             i = end;
@@ -384,7 +411,11 @@ impl Scanner {
         let mut i = start;
         while i < end {
             if tokens.is_ident(i, "cfg") || tokens.is_ident(i, "cfg_attr") {
-                let open = if tokens.is_punct(i + 1, '!') { i + 2 } else { i + 1 };
+                let open = if tokens.is_punct(i + 1, '!') {
+                    i + 2
+                } else {
+                    i + 1
+                };
                 if tokens.is_punct(open, '(') {
                     let close = tokens.close(open);
                     let stop = if tokens.is_ident(i, "cfg_attr") {
@@ -432,15 +463,23 @@ impl Scanner {
     }
 
     fn attr(&mut self, tokens: &Tokens, start: usize, attrs: &mut Attrs) {
-        let Some(name) = tokens.ident(start) else { return };
+        let Some(name) = tokens.ident(start) else {
+            return;
+        };
         let open = start + 1;
         match name {
             "cfg" if tokens.is_punct(open, '(') => {
-                attrs.features.extend(predicate(tokens, open + 1, tokens.close(open)));
-                attrs.negated.extend(negated(tokens, open + 1, tokens.close(open)));
+                attrs
+                    .features
+                    .extend(predicate(tokens, open + 1, tokens.close(open)));
+                attrs
+                    .negated
+                    .extend(negated(tokens, open + 1, tokens.close(open)));
             }
             "doc" if tokens.is_punct(open, '(') => {
-                attrs.features.extend(doc_cfg(tokens, open + 1, tokens.close(open)));
+                attrs
+                    .features
+                    .extend(doc_cfg(tokens, open + 1, tokens.close(open)));
             }
             "macro_export" => attrs.macro_export = true,
             "path" if tokens.is_punct(open, '=') => {
@@ -458,7 +497,9 @@ impl Scanner {
                     let next = top_level_comma(tokens, k, close).unwrap_or(close);
                     match tokens.ident(k) {
                         Some("doc") if tokens.is_punct(k + 1, '(') => {
-                            attrs.features.extend(doc_cfg(tokens, k + 2, tokens.close(k + 1)));
+                            attrs
+                                .features
+                                .extend(doc_cfg(tokens, k + 2, tokens.close(k + 1)));
                         }
                         // Lints and documentation change no code.
                         Some("doc" | "allow" | "warn" | "deny" | "forbid" | "expect") => {}
@@ -483,7 +524,14 @@ impl Scanner {
     }
 
     /// Parses the items in `start..end`.
-    fn items(&mut self, tokens: &Tokens, start: usize, end: usize, ctx: &Ctx, container: Container) {
+    fn items(
+        &mut self,
+        tokens: &Tokens,
+        start: usize,
+        end: usize,
+        ctx: &Ctx,
+        container: Container,
+    ) {
         let mut i = start;
         let mut ctx = ctx.clone();
         let inner = self.attrs(tokens, &mut i, end, true);
@@ -508,7 +556,14 @@ impl Scanner {
     }
 
     /// Parses one item at `i` and returns the index after it.
-    fn item(&mut self, tokens: &Tokens, start: usize, end: usize, ctx: &Ctx, container: Container) -> usize {
+    fn item(
+        &mut self,
+        tokens: &Tokens,
+        start: usize,
+        end: usize,
+        ctx: &Ctx,
+        container: Container,
+    ) -> usize {
         let mut i = start;
         let attrs = self.attrs(tokens, &mut i, end, false);
         self.private(&attrs.conditional);
@@ -531,16 +586,29 @@ impl Scanner {
             Container::TraitImpl => false,
         };
         // A public method of a type in a private module may still be public through a re-export.
-        let deferred = container == Container::InherentImpl && visible && !ctx.public && ctx.self_type.is_some();
+        let deferred = container == Container::InherentImpl
+            && visible
+            && !ctx.public
+            && ctx.self_type.is_some();
         loop {
             match tokens.ident(i) {
-                Some("default" | "unsafe" | "async" | "auto" | "safe") if tokens.ident(i + 1).is_some() => i += 1,
-                Some("const")
-                    if matches!(tokens.ident(i + 1), Some("fn" | "unsafe" | "async" | "extern")) =>
+                Some("default" | "unsafe" | "async" | "auto" | "safe")
+                    if tokens.ident(i + 1).is_some() =>
                 {
                     i += 1
                 }
-                Some("extern") if matches!(tokens.get(i + 1), Some(Token::Str(_))) && tokens.is_ident(i + 2, "fn") => {
+                Some("const")
+                    if matches!(
+                        tokens.ident(i + 1),
+                        Some("fn" | "unsafe" | "async" | "extern")
+                    ) =>
+                {
+                    i += 1
+                }
+                Some("extern")
+                    if matches!(tokens.get(i + 1), Some(Token::Str(_)))
+                        && tokens.is_ident(i + 2, "fn") =>
+                {
                     i += 2
                 }
                 _ => break,
@@ -576,7 +644,9 @@ impl Scanner {
         };
         match keyword {
             "mod" => {
-                let Some(name) = tokens.ident(i + 1).map(str::to_owned) else { return i + 1 };
+                let Some(name) = tokens.ident(i + 1).map(str::to_owned) else {
+                    return i + 1;
+                };
                 let mut inner = ctx.clone();
                 inner.gates = gates.clone();
                 inner.public = public;
@@ -610,7 +680,11 @@ impl Scanner {
             "fn" => {
                 let name = tokens.ident(i + 1).unwrap_or("").to_owned();
                 if public {
-                    let kind = if container == Container::Module { ItemKind::Path } else { ItemKind::Assoc };
+                    let kind = if container == Container::Module {
+                        ItemKind::Path
+                    } else {
+                        ItemKind::Assoc
+                    };
                     let reach = self.reach_gates(ctx, &own);
                     self.record(&name, kind, &reach);
                 } else if deferred {
@@ -622,11 +696,13 @@ impl Scanner {
                 self.skip_scan(tokens, i + 2, stop);
                 stop + 1
             }
-            "struct" | "union" | "type" | "static" | "const" | "trait" | "enum" | "impl" | "use"
-            | "extern" | "macro_rules"
+            "struct" | "union" | "type" | "static" | "const" | "trait" | "enum" | "impl"
+            | "use" | "extern" | "macro_rules"
                 if keyword != "union" || tokens.ident(i + 1).is_some() =>
             {
-                self.typed_item(tokens, keyword, i, end, ctx, container, public, &gates, &own, &attrs)
+                self.typed_item(
+                    tokens, keyword, i, end, ctx, container, public, &gates, &own, &attrs,
+                )
             }
             _ if tokens.is_punct(i + 1, '!') || tokens.is_punct(i + 1, ':') => {
                 self.invocation(tokens, i, ctx, container, &gates, &own)
@@ -654,7 +730,8 @@ impl Scanner {
         let mut paths = Vec::new();
         use_tree(tokens, start, end, &mut Vec::new(), &mut paths);
         for path in paths {
-            let mut absolute: Vec<&str> = module.split("::").filter(|part| !part.is_empty()).collect();
+            let mut absolute: Vec<&str> =
+                module.split("::").filter(|part| !part.is_empty()).collect();
             let mut segments = path.segments.iter().map(String::as_str).peekable();
             match segments.peek() {
                 Some(&"crate") => {
@@ -721,13 +798,25 @@ impl Scanner {
     }
 
     /// Records a type or trait. Associated types of traits and impls are not definitions.
-    fn define(&mut self, ctx: &Ctx, container: Container, name: &str, declared_public: bool, reachable: bool) {
+    fn define(
+        &mut self,
+        ctx: &Ctx,
+        container: Container,
+        name: &str,
+        declared_public: bool,
+        reachable: bool,
+    ) {
         if container != Container::Module {
             return;
         }
         self.defined_names.insert(name.to_owned());
-        self.defined
-            .insert((ctx.module.clone(), name.to_owned()), Definition { declared_public, reachable });
+        self.defined.insert(
+            (ctx.module.clone(), name.to_owned()),
+            Definition {
+                declared_public,
+                reachable,
+            },
+        );
     }
 
     /// Records derives that only apply with some features as trait implementations of `name`.
@@ -757,7 +846,11 @@ impl Scanner {
         own: &BTreeSet<String>,
         attrs: &Attrs,
     ) -> usize {
-        let kind = if container == Container::Module { ItemKind::Path } else { ItemKind::Assoc };
+        let kind = if container == Container::Module {
+            ItemKind::Path
+        } else {
+            ItemKind::Assoc
+        };
         let record_gates = self.reach_gates(ctx, own);
         match keyword {
             "struct" | "union" | "type" | "static" | "const" => {
@@ -772,7 +865,11 @@ impl Scanner {
                 self.derives(ctx, attrs, &name);
                 if public {
                     self.record(&name, kind, &record_gates);
-                } else if container == Container::InherentImpl && visible_plain(tokens, i) && !ctx.public && ctx.self_type.is_some() {
+                } else if container == Container::InherentImpl
+                    && visible_plain(tokens, i)
+                    && !ctx.public
+                    && ctx.self_type.is_some()
+                {
                     self.defer(ctx, &name, own);
                 } else if !own.is_empty() {
                     self.private(own);
@@ -790,7 +887,9 @@ impl Scanner {
                 } else if !own.is_empty() {
                     self.private(own);
                 }
-                let Some(open) = (i + 2..end).find(|&k| tokens.is_punct(k, '{') || tokens.is_punct(k, ';')) else {
+                let Some(open) =
+                    (i + 2..end).find(|&k| tokens.is_punct(k, '{') || tokens.is_punct(k, ';'))
+                else {
                     return end;
                 };
                 if !tokens.is_punct(open, '{') {
@@ -811,7 +910,9 @@ impl Scanner {
                 } else if !own.is_empty() {
                     self.private(own);
                 }
-                let Some(open) = (i + 2..end).find(|&k| tokens.is_punct(k, '{') || tokens.is_punct(k, ';')) else {
+                let Some(open) =
+                    (i + 2..end).find(|&k| tokens.is_punct(k, '{') || tokens.is_punct(k, ';'))
+                else {
                     return end;
                 };
                 if !tokens.is_punct(open, '{') {
@@ -830,9 +931,16 @@ impl Scanner {
                 let mut for_index = None;
                 let mut generics = Vec::new();
                 let mut open = end;
-                let generics_end = if tokens.is_punct(i + 1, '<') { generic_end(tokens, i + 1, end) } else { i + 1 };
+                let generics_end = if tokens.is_punct(i + 1, '<') {
+                    generic_end(tokens, i + 1, end)
+                } else {
+                    i + 1
+                };
                 for k in i + 1..end {
-                    if k < generics_end && depth == 1 && (tokens.is_punct(k - 1, '<') || tokens.is_punct(k - 1, ',')) {
+                    if k < generics_end
+                        && depth == 1
+                        && (tokens.is_punct(k - 1, '<') || tokens.is_punct(k - 1, ','))
+                    {
                         if let Some(param) = tokens.ident(k) {
                             generics.push(param.to_owned());
                         }
@@ -848,7 +956,9 @@ impl Scanner {
                             open = k;
                             break;
                         }
-                        Some(Token::Ident(word)) if word == "for" && depth <= 0 && !tokens.is_punct(k + 1, '<') => {
+                        Some(Token::Ident(word))
+                            if word == "for" && depth <= 0 && !tokens.is_punct(k + 1, '<') =>
+                        {
                             trait_impl = true;
                             for_index = Some(k);
                         }
@@ -873,7 +983,8 @@ impl Scanner {
                             // trait, so only paths inside the crate or single names can be local.
                             trait_name: trait_path(tokens, i + 1, for_index)
                                 .filter(|(first, _, segments)| {
-                                    *segments == 1 || matches!(first.as_str(), "crate" | "self" | "super")
+                                    *segments == 1
+                                        || matches!(first.as_str(), "crate" | "self" | "super")
                                 })
                                 .map(|(_, last, _)| last),
                             generics,
@@ -936,7 +1047,11 @@ impl Scanner {
                     let refs = macro_refs(tokens, open + 1, close);
                     self.map.macro_refs.entry(name).or_default().extend(refs);
                 }
-                if tokens.is_punct(close + 1, ';') { close + 2 } else { close + 1 }
+                if tokens.is_punct(close + 1, ';') {
+                    close + 2
+                } else {
+                    close + 1
+                }
             }
             _ => i + 1,
         }
@@ -976,10 +1091,15 @@ impl Scanner {
     ) -> usize {
         let mut i = start;
         // Skip a path such as `cfg_if::cfg_if!`.
-        while tokens.ident(i).is_some() && tokens.is_punct(i + 1, ':') && tokens.is_punct(i + 2, ':') {
+        while tokens.ident(i).is_some()
+            && tokens.is_punct(i + 1, ':')
+            && tokens.is_punct(i + 2, ':')
+        {
             i += 3;
         }
-        let Some(name) = tokens.ident(i).map(str::to_owned) else { return start + 1 };
+        let Some(name) = tokens.ident(i).map(str::to_owned) else {
+            return start + 1;
+        };
         if name == "compile_error" && tokens.is_punct(i + 1, '!') {
             // Turning off a feature that triggers a compile error can only help the build.
             let open = i + 2;
@@ -987,7 +1107,11 @@ impl Scanner {
                 return open;
             }
             let close = tokens.close(open);
-            return if tokens.is_punct(close + 1, ';') { close + 2 } else { close + 1 };
+            return if tokens.is_punct(close + 1, ';') {
+                close + 2
+            } else {
+                close + 1
+            };
         }
         if !tokens.is_punct(i + 1, '!') {
             if !own.is_empty() {
@@ -1000,13 +1124,19 @@ impl Scanner {
             return open;
         }
         let close = tokens.close(open);
-        let after = if tokens.is_punct(close + 1, ';') { close + 2 } else { close + 1 };
+        let after = if tokens.is_punct(close + 1, ';') {
+            close + 2
+        } else {
+            close + 1
+        };
         let mut inner = ctx.clone();
         inner.gates = gates.clone();
         inner.hidden.extend(own.iter().cloned());
         if name == "include" {
             // Items of an included file belong to the current module, `mod` paths start at the file.
-            if let (Some(Token::Str(path)), Some(file_dir)) = (tokens.get(open + 1), Some(&ctx.file_dir)) {
+            if let (Some(Token::Str(path)), Some(file_dir)) =
+                (tokens.get(open + 1), Some(&ctx.file_dir))
+            {
                 let file = file_dir.join(path);
                 let mut included = inner.clone();
                 included.dir = file.parent().unwrap_or(file_dir).to_path_buf();
@@ -1017,7 +1147,11 @@ impl Scanner {
         if let Some(wrapper) = self.wrappers.get(&name).cloned() {
             let mut body = open + 1;
             let mut features = wrapper.features.clone();
-            if wrapper.meta_param && tokens.is_punct(body, '#') && tokens.is_punct(body + 1, '!') && tokens.is_punct(body + 2, '[') {
+            if wrapper.meta_param
+                && tokens.is_punct(body, '#')
+                && tokens.is_punct(body + 1, '!')
+                && tokens.is_punct(body + 2, '[')
+            {
                 let attr_close = tokens.close(body + 2);
                 features.extend(predicate(tokens, body + 3, attr_close));
                 body = attr_close + 1;
@@ -1100,7 +1234,11 @@ fn trait_path(tokens: &Tokens, start: usize, end: usize) -> Option<(String, Stri
             i += 1;
         }
     }
-    while i < end && matches!(tokens.get(i), Some(Token::Punct('&' | '!' | '(')) | Some(Token::Other))
+    while i < end
+        && matches!(
+            tokens.get(i),
+            Some(Token::Punct('&' | '!' | '(')) | Some(Token::Other)
+        )
         || tokens.is_ident(i, "mut")
         || tokens.is_ident(i, "dyn")
         || tokens.is_ident(i, "unsafe")
@@ -1133,7 +1271,9 @@ fn macro_refs(tokens: &Tokens, start: usize, end: usize) -> BTreeSet<String> {
         if tokens.is_punct(i, '$') && tokens.is_ident(i + 1, "crate") {
             let mut k = i + 2;
             while tokens.is_punct(k, ':') && tokens.is_punct(k + 1, ':') {
-                let Some(segment) = tokens.ident(k + 2) else { break };
+                let Some(segment) = tokens.ident(k + 2) else {
+                    break;
+                };
                 refs.insert(segment.to_owned());
                 k += 3;
             }
@@ -1156,9 +1296,12 @@ fn module_file(ctx: &Ctx, name: &str, path: Option<&str>) -> Option<PathBuf> {
         let file = ctx.file_dir.join(path);
         return file.is_file().then_some(file);
     }
-    [ctx.dir.join(format!("{name}.rs")), ctx.dir.join(name).join("mod.rs")]
-        .into_iter()
-        .find(|file| file.is_file())
+    [
+        ctx.dir.join(format!("{name}.rs")),
+        ctx.dir.join(name).join("mod.rs"),
+    ]
+    .into_iter()
+    .find(|file| file.is_file())
 }
 
 /// Index of the semicolon or of the closing brace that ends an item whose signature starts at `start`.
@@ -1222,7 +1365,12 @@ fn cfg_attr_changes_code(tokens: &Tokens, split: usize, close: usize) -> bool {
     let mut k = split + 1;
     while k < close {
         let next = top_level_comma(tokens, k, close).unwrap_or(close);
-        if tokens.ident(k).is_some_and(|name| !matches!(name, "doc" | "allow" | "warn" | "deny" | "forbid" | "expect")) {
+        if tokens.ident(k).is_some_and(|name| {
+            !matches!(
+                name,
+                "doc" | "allow" | "warn" | "deny" | "forbid" | "expect"
+            )
+        }) {
             return true;
         }
         k = next + 1;
@@ -1247,12 +1395,19 @@ fn negated(tokens: &Tokens, start: usize, end: usize) -> Vec<BTreeSet<String>> {
                     }
                 }
             }
-            if tokens.is_ident(i + 2, "any") && tokens.is_punct(i + 3, '(') && tokens.close(i + 3) + 1 == close {
+            if tokens.is_ident(i + 2, "any")
+                && tokens.is_punct(i + 3, '(')
+                && tokens.close(i + 3) + 1 == close
+            {
                 if !features.is_empty() {
                     groups.push(features);
                 }
             } else {
-                groups.extend(features.into_iter().map(|feature| BTreeSet::from([feature])));
+                groups.extend(
+                    features
+                        .into_iter()
+                        .map(|feature| BTreeSet::from([feature])),
+                );
             }
             i = close + 1;
             continue;
@@ -1323,7 +1478,13 @@ mod tests {
     fn names(map: &super::SourceMap, feature: &str) -> BTreeSet<String> {
         map.features
             .get(feature)
-            .map(|evidence| evidence.items.iter().map(|(name, _)| name.clone()).collect())
+            .map(|evidence| {
+                evidence
+                    .items
+                    .iter()
+                    .map(|(name, _)| name.clone())
+                    .collect()
+            })
             .unwrap_or_default()
     }
 
@@ -1378,26 +1539,49 @@ mod tests {
             "#,
         )
         .unwrap();
-        fs::write(src.join("net/mod.rs"), "pub struct TcpStream;\nimpl TcpStream { pub fn connect() {} }\nmod inner;\n").unwrap();
-        fs::write(src.join("net/inner.rs"), "pub(crate) fn helper() {}\n#[cfg(feature = \"udp\")]\npub fn udp() {}\n").unwrap();
+        fs::write(
+            src.join("net/mod.rs"),
+            "pub struct TcpStream;\nimpl TcpStream { pub fn connect() {} }\nmod inner;\n",
+        )
+        .unwrap();
+        fs::write(
+            src.join("net/inner.rs"),
+            "pub(crate) fn helper() {}\n#[cfg(feature = \"udp\")]\npub fn udp() {}\n",
+        )
+        .unwrap();
         fs::write(src.join("json_impl.rs"), "pub fn to_json() {}\n").unwrap();
 
         let map = scan(&src.join("lib.rs"), &[], &[]);
-        assert_eq!(names(&map, "net"), BTreeSet::from(["net".into()]), "items of a gated public module need its path");
+        assert_eq!(
+            names(&map, "net"),
+            BTreeSet::from(["net".into()]),
+            "items of a gated public module need its path"
+        );
         assert!(names(&map, "fs").contains("read_file") && names(&map, "io").contains("read_file"));
         assert_eq!(names(&map, "json"), BTreeSet::from(["json".into()]));
         let json = &map.features["json"];
         assert!(json.items.contains(&("json".into(), ItemKind::Assoc)));
         assert!(json.items.contains(&("json".into(), ItemKind::Path)));
-        assert_eq!(json.private_code, 1, "the private module counts as conditional code");
+        assert_eq!(
+            json.private_code, 1,
+            "the private module counts as conditional code"
+        );
         assert_eq!(map.features["trace"].private_code, 1);
-        assert!(map.switch_groups.contains(&BTreeSet::from(["small".to_owned()])), "turning `small` on removes `large`");
+        assert!(
+            map.switch_groups
+                .contains(&BTreeSet::from(["small".to_owned()])),
+            "turning `small` on removes `large`"
+        );
         assert!(!map.features.contains_key("small"));
         assert_eq!(map.features["serde"].opaque_impls, 1);
         assert_eq!(map.features["derive"].opaque_impls, 1);
         assert_eq!(names(&map, "tls"), BTreeSet::from(["tls".into()]));
         assert_eq!(names(&map, "extra"), BTreeSet::from(["Extra".into()]));
-        assert_eq!(names(&map, "udp"), BTreeSet::new(), "items of a private module are not public");
+        assert_eq!(
+            names(&map, "udp"),
+            BTreeSet::new(),
+            "items of a private module are not public"
+        );
         assert_eq!(map.features["udp"].private_code, 1);
     }
 
@@ -1444,13 +1628,23 @@ mod tests {
         fs::write(src.join("parse/mod.rs"), "pub struct ParseError;\n").unwrap();
         fs::write(src.join("error.rs"), "pub(crate) struct Error;\n").unwrap();
         fs::create_dir_all(src.join("generated/Win32")).unwrap();
-        fs::write(src.join("generated/mod.rs"), "#[cfg(feature = \"Win32\")]\npub mod Win32;\n").unwrap();
+        fs::write(
+            src.join("generated/mod.rs"),
+            "#[cfg(feature = \"Win32\")]\npub mod Win32;\n",
+        )
+        .unwrap();
         fs::write(src.join("generated/Win32/mod.rs"), "pub struct HANDLE;\n").unwrap();
 
         let map = scan(&src.join("lib.rs"), &[], &[]);
-        assert_eq!(map.features["std"].opaque_impls, 1, "a public type gains a trait");
+        assert_eq!(
+            map.features["std"].opaque_impls, 1,
+            "a public type gains a trait"
+        );
         assert_eq!(map.features["fast"].opaque_impls, 0);
-        assert_eq!(map.features["fast"].private_code, 1, "the impl involves a private type");
+        assert_eq!(
+            map.features["fast"].private_code, 1,
+            "the impl involves a private type"
+        );
         assert_eq!(names(&map, "Win32"), BTreeSet::from(["Win32".into()]));
     }
 
@@ -1482,25 +1676,47 @@ mod tests {
             "pub struct Runtime;\nimpl Runtime {\n    #[cfg(feature = \"rt-multi-thread\")]\n    pub fn new() -> Self { Runtime }\n}\nstruct Hidden;\nimpl Hidden {\n    #[cfg(feature = \"hidden\")]\n    pub fn secret() {}\n}\n",
         )
         .unwrap();
-        fs::write(src.join("engine.rs"), "pub(crate) trait Engine { type Error; }\n").unwrap();
+        fs::write(
+            src.join("engine.rs"),
+            "pub(crate) trait Engine { type Error; }\n",
+        )
+        .unwrap();
 
         let map = scan(&src.join("lib.rs"), &[], &[]);
         let multi = &map.features["rt-multi-thread"];
-        assert!(multi.items.contains(&("new".into(), ItemKind::Assoc)), "Runtime is public through its re-export");
+        assert!(
+            multi.items.contains(&("new".into(), ItemKind::Assoc)),
+            "Runtime is public through its re-export"
+        );
         assert_eq!(multi.private_code, 0);
         assert_eq!(map.features["hidden"].private_code, 1);
         let std = &map.features["std"];
-        assert_eq!((std.private_code, std.opaque_impls), (0, 1), "an associated type named Error is no definition");
+        assert_eq!(
+            (std.private_code, std.opaque_impls),
+            (0, 1),
+            "an associated type named Error is no definition"
+        );
         let reached = map.reached_by_macros(["go"].into_iter());
-        assert!(reached.contains("speed") && reached.contains("deep"), "{reached:?}");
+        assert!(
+            reached.contains("speed") && reached.contains("deep"),
+            "{reached:?}"
+        );
     }
 
     #[test]
     fn build_script_feature_checks_count_as_conditional_code() {
         let temp = tempfile::tempdir().unwrap();
         fs::write(temp.path().join("lib.rs"), "").unwrap();
-        fs::write(temp.path().join("build.rs"), "fn main() { std::env::var(\"CARGO_FEATURE_VENDORED_SSL\"); }").unwrap();
-        let map = scan(&temp.path().join("lib.rs"), &[temp.path().join("build.rs")], &["vendored-ssl", "other"]);
+        fs::write(
+            temp.path().join("build.rs"),
+            "fn main() { std::env::var(\"CARGO_FEATURE_VENDORED_SSL\"); }",
+        )
+        .unwrap();
+        let map = scan(
+            &temp.path().join("lib.rs"),
+            &[temp.path().join("build.rs")],
+            &["vendored-ssl", "other"],
+        );
         assert_eq!(map.features["vendored-ssl"].private_code, 1);
         assert!(!map.features.contains_key("other"));
     }

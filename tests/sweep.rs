@@ -29,7 +29,11 @@ fn use_dependency(worktree: &Path, version: &str) {
         format!("{manifest}\n[dependencies]\ndep = {{ path = \"../registry/src/local/dep-{version}\" }}\n"),
     )
     .unwrap();
-    fs::write(worktree.join("src/lib.rs"), "pub fn answer() -> u32 { dep::value() + 35 }\n").unwrap();
+    fs::write(
+        worktree.join("src/lib.rs"),
+        "pub fn answer() -> u32 { dep::value() + 35 }\n",
+    )
+    .unwrap();
 }
 
 fn target_dir(worktree: &Path, name: &str) {
@@ -50,8 +54,28 @@ fn sweeps_old_builds_and_keeps_every_worktree_fresh() {
     let repo = sample_repo(root);
     let feature = root.join("repo-feature");
     let gone = root.join("repo-gone");
-    git(&repo, &["worktree", "add", "-q", feature.to_str().unwrap(), "-b", "feature"]);
-    git(&repo, &["worktree", "add", "-q", gone.to_str().unwrap(), "-b", "gone"]);
+    git(
+        &repo,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            feature.to_str().unwrap(),
+            "-b",
+            "feature",
+        ],
+    );
+    git(
+        &repo,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            gone.to_str().unwrap(),
+            "-b",
+            "gone",
+        ],
+    );
     target_dir(&repo, "main");
     target_dir(&gone, "gone");
     for worktree in [&repo, &feature, &gone] {
@@ -64,15 +88,27 @@ fn sweeps_old_builds_and_keeps_every_worktree_fresh() {
     }
     fs::remove_dir_all(&gone).unwrap();
 
-    let plan = descale(&repo, &["cache", "sweep", "--dry-run", "--json", "--max-age", "0"]);
+    let plan = descale(
+        &repo,
+        &["cache", "sweep", "--dry-run", "--json", "--max-age", "0"],
+    );
     let plan: serde_json::Value = serde_json::from_str(&plan).unwrap();
     let items = |name: &str| -> Vec<serde_json::Value> {
-        let category = plan["categories"].as_array().unwrap().iter().find(|c| c["name"] == name).unwrap();
+        let category = plan["categories"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["name"] == name)
+            .unwrap();
         category["items"].as_array().unwrap().clone()
     };
     let obsolete = items("obsolete_dependencies");
     assert_eq!(obsolete.len(), 2, "{plan:#}");
-    assert!(obsolete.iter().all(|item| item["crate"] == "dep" && item["version"] == "0.1.0"));
+    assert!(
+        obsolete
+            .iter()
+            .all(|item| item["crate"] == "dep" && item["version"] == "0.1.0")
+    );
     let leftovers = items("removed_worktrees");
     assert_eq!(leftovers.len(), 1, "{plan:#}");
     assert!(leftovers[0]["path"].as_str().unwrap().ends_with("gone"));
@@ -102,7 +138,10 @@ fn sweeps_old_builds_and_keeps_every_worktree_fresh() {
         assert!(!log.contains("Compiling"), "{log}");
     }
     let again = descale(&repo, &["cache", "sweep", "--yes"]);
-    assert!(again.starts_with("Nothing to sweep in 2 worktrees"), "{again}");
+    assert!(
+        again.starts_with("Nothing to sweep in 2 worktrees"),
+        "{again}"
+    );
 }
 
 #[test]
@@ -118,31 +157,74 @@ fn keeps_optional_dependencies_moved_worktrees_and_checks_beside_a_docs_worktree
     )
     .unwrap();
     target_dir(&repo, "main");
-    run("cargo", &repo, &["build", "-q", "--offline", "--features", "dep"]);
+    run(
+        "cargo",
+        &repo,
+        &["build", "-q", "--offline", "--features", "dep"],
+    );
 
     let moved = root.join("repo-moved");
-    git(&repo, &["worktree", "add", "-q", moved.to_str().unwrap(), "-b", "moved"]);
+    git(
+        &repo,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            moved.to_str().unwrap(),
+            "-b",
+            "moved",
+        ],
+    );
     target_dir(&moved, "moved");
     run("cargo", &moved, &["build", "-q", "--offline"]);
     fs::rename(&moved, root.join("repo-moved-elsewhere")).unwrap();
 
     let docs = root.join("repo-docs");
-    git(&repo, &["worktree", "add", "-q", docs.to_str().unwrap(), "-b", "docs"]);
+    git(
+        &repo,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            docs.to_str().unwrap(),
+            "-b",
+            "docs",
+        ],
+    );
     fs::remove_file(docs.join("Cargo.toml")).unwrap();
 
-    let plan = descale(&repo, &["cache", "sweep", "--dry-run", "--json", "--max-age", "1"]);
+    let plan = descale(
+        &repo,
+        &["cache", "sweep", "--dry-run", "--json", "--max-age", "1"],
+    );
     let plan: serde_json::Value = serde_json::from_str(&plan).unwrap();
-    let category = |name: &str| plan["categories"].as_array().unwrap().iter().find(|c| c["name"] == name).unwrap().clone();
+    let category = |name: &str| {
+        plan["categories"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["name"] == name)
+            .unwrap()
+            .clone()
+    };
     let obsolete = category("obsolete_dependencies");
     assert_eq!(obsolete["checked"], true, "{plan:#}");
     assert!(obsolete["items"].as_array().unwrap().is_empty(), "{plan:#}");
-    let leftovers = category("removed_worktrees")["items"].as_array().unwrap().clone();
+    let leftovers = category("removed_worktrees")["items"]
+        .as_array()
+        .unwrap()
+        .clone();
     assert_eq!(leftovers.len(), 1, "{plan:#}");
     assert_eq!(leftovers[0]["state"], "worktree_missing");
     assert_eq!(leftovers[0]["recently_used"], true);
     assert_eq!(leftovers[0]["selected"], false);
     let skipped = plan["skipped"].as_array().unwrap();
-    assert!(skipped.iter().any(|entry| entry["path"].as_str().unwrap().ends_with("repo-docs")), "{plan:#}");
+    assert!(
+        skipped
+            .iter()
+            .any(|entry| entry["path"].as_str().unwrap().ends_with("repo-docs")),
+        "{plan:#}"
+    );
 
     let text = descale(&repo, &["cache", "sweep", "--yes", "--max-age", "1"]);
     assert!(text.contains("recently used, kept"), "{text}");

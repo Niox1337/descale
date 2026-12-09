@@ -30,7 +30,10 @@ pub(super) fn render(analysis: &Analysis, top: usize, color: bool) -> String {
 
     let duplicates = match analysis.duplicates.len() {
         0 => "No crate compiled in several versions".to_owned(),
-        count => format!("{} compiled in several versions", plural(count, "crate", "crates")),
+        count => format!(
+            "{} compiled in several versions",
+            plural(count, "crate", "crates")
+        ),
     };
     let heaviest = match analysis.weights.iter().find(|w| w.kind != DepKind::Dev) {
         None => ", no dependencies".to_owned(),
@@ -46,7 +49,11 @@ pub(super) fn render(analysis: &Analysis, top: usize, color: bool) -> String {
             )
         }
     };
-    let style = if analysis.duplicates.is_empty() { styles.headline } else { styles.warn };
+    let style = if analysis.duplicates.is_empty() {
+        styles.headline
+    } else {
+        styles.warn
+    };
     let _ = writeln!(
         out,
         "{}{}",
@@ -96,11 +103,22 @@ fn attributed(sizes: &Sizes) -> u64 {
 fn notes(analysis: &Analysis) -> Vec<String> {
     let mut notes = analysis.notes.clone();
     match &analysis.sizes {
-        None => notes.push("No build directory found, so sizes are left out. Build the workspace to see them.".to_owned()),
+        None => notes.push(
+            "No build directory found, so sizes are left out. Build the workspace to see them."
+                .to_owned(),
+        ),
         Some(sizes) => {
-            let dirs: Vec<String> = sizes.dirs.iter().map(|dir| dir.display().to_string()).collect();
+            let dirs: Vec<String> = sizes
+                .dirs
+                .iter()
+                .map(|dir| dir.display().to_string())
+                .collect();
             let profiles: Vec<&str> = sizes.profiles.iter().map(String::as_str).collect();
-            let profiles = if profiles.is_empty() { "no profile".to_owned() } else { profiles.join(", ") };
+            let profiles = if profiles.is_empty() {
+                "no profile".to_owned()
+            } else {
+                profiles.join(", ")
+            };
             notes.push(format!(
                 "Sizes cover the profiles {profiles} in {}, which holds {} in all, {} of it in builds of the packages above. Incremental caches and the copies of final artifacts belong to no package and only count in the total.",
                 dirs.join(" and "),
@@ -129,7 +147,11 @@ fn notes(analysis: &Analysis) -> Vec<String> {
                 notes.push(format!(
                     "{} {} could not be read, so sizes may be too low.",
                     sizes.unreadable,
-                    if sizes.unreadable == 1 { "entry" } else { "entries" }
+                    if sizes.unreadable == 1 {
+                        "entry"
+                    } else {
+                        "entries"
+                    }
                 ));
             }
         }
@@ -152,7 +174,11 @@ fn notes(analysis: &Analysis) -> Vec<String> {
 
 fn more(out: &mut String, hidden: usize, one: &str, many: &str) {
     if hidden > 0 {
-        let _ = writeln!(out, "  and {hidden} more {}", if hidden == 1 { one } else { many });
+        let _ = writeln!(
+            out,
+            "  and {hidden} more {}",
+            if hidden == 1 { one } else { many }
+        );
     }
 }
 
@@ -199,8 +225,16 @@ fn duplicate_section(out: &mut String, analysis: &Analysis, top: usize, styles: 
     }
     let graph = &analysis.graph;
     let sizes = analysis.sizes.as_ref();
-    let duplicated: BTreeSet<&str> = analysis.duplicates.iter().map(|d| d.name.as_str()).collect();
-    let _ = writeln!(out, "\n{}", styles.paint(styles.section, "Duplicate versions"));
+    let duplicated: BTreeSet<&str> = analysis
+        .duplicates
+        .iter()
+        .map(|d| d.name.as_str())
+        .collect();
+    let _ = writeln!(
+        out,
+        "\n{}",
+        styles.paint(styles.section, "Duplicate versions")
+    );
     let mut rows = Vec::new();
     let mut unmatched = Vec::new();
     for duplicate in analysis.duplicates.iter().take(top) {
@@ -214,9 +248,15 @@ fn duplicate_section(out: &mut String, analysis: &Analysis, top: usize, styles: 
                 text.push_str(" dev");
             }
             rows.push(vec![
-                if position == 0 { duplicate.name.clone() } else { String::new() },
+                if position == 0 {
+                    duplicate.name.clone()
+                } else {
+                    String::new()
+                },
                 text,
-                sizes.map_or_else(String::new, |sizes| format_bytes(sizes.packages[version.package])),
+                sizes.map_or_else(String::new, |sizes| {
+                    format_bytes(sizes.packages[version.package])
+                }),
                 path_text(graph, &version.path, &duplicated),
                 fix_text(analysis, version.package, &version.cause),
             ]);
@@ -237,7 +277,12 @@ fn duplicate_section(out: &mut String, analysis: &Analysis, top: usize, styles: 
         sizes.is_none().then_some(2),
         styles,
     );
-    more(out, analysis.duplicates.len().saturating_sub(top), "crate", "crates");
+    more(
+        out,
+        analysis.duplicates.len().saturating_sub(top),
+        "crate",
+        "crates",
+    );
     for line in unmatched {
         let _ = writeln!(out, "{}", styles.paint(styles.dim, &line));
     }
@@ -248,9 +293,15 @@ fn split_section(out: &mut String, analysis: &Analysis, top: usize, styles: &Sty
         return;
     }
     let graph = &analysis.graph;
-    let (features, twice): (Vec<&Split>, Vec<&Split>) =
-        analysis.splits.iter().partition(|split| split.feature_sets > 1);
-    let _ = writeln!(out, "\n{}", styles.paint(styles.section, "Compiled several times"));
+    let (features, twice): (Vec<&Split>, Vec<&Split>) = analysis
+        .splits
+        .iter()
+        .partition(|split| split.feature_sets > 1);
+    let _ = writeln!(
+        out,
+        "\n{}",
+        styles.paint(styles.section, "Compiled several times")
+    );
     if !features.is_empty() {
         let rows: Vec<Vec<String>> = features
             .iter()
@@ -259,19 +310,30 @@ fn split_section(out: &mut String, analysis: &Analysis, top: usize, styles: &Sty
                 vec![
                     label(&graph.packages[split.package], true),
                     split.feature_sets.to_string(),
-                    split.builds.map_or_else(String::new, |builds| builds.to_string()),
+                    split
+                        .builds
+                        .map_or_else(String::new, |builds| builds.to_string()),
                     split.bytes.map_or_else(String::new, format_bytes),
                 ]
             })
             .collect();
         let header = ["CRATE", "FEATURE SETS", "BUILDS", "SIZE"];
         let columns = if analysis.sizes.is_none() { 2 } else { 4 };
-        ui::table(out, &header[..columns], &rows, &[false, true, true, true], styles);
+        ui::table(
+            out,
+            &header[..columns],
+            &rows,
+            &[false, true, true, true],
+            styles,
+        );
         more(out, features.len().saturating_sub(top), "crate", "crates");
     }
     if !twice.is_empty() {
         let bytes: u64 = twice.iter().filter_map(|split| split.bytes).sum();
-        let names: Vec<&str> = twice.iter().map(|split| graph.packages[split.package].name.as_str()).collect();
+        let names: Vec<&str> = twice
+            .iter()
+            .map(|split| graph.packages[split.package].name.as_str())
+            .collect();
         let line = format!(
             "{} built twice with the same features, for build scripts and for the target ({} in both builds): {}",
             plural(twice.len(), "crate", "crates"),
@@ -298,7 +360,11 @@ fn weight_section(out: &mut String, analysis: &Analysis, top: usize, styles: &St
         .map(|w| graph.packages[w.package].name.as_str())
         .filter(|name| !seen.insert(*name))
         .collect();
-    let _ = writeln!(out, "\n{}", styles.paint(styles.section, "Heaviest dependencies"));
+    let _ = writeln!(
+        out,
+        "\n{}",
+        styles.paint(styles.section, "Heaviest dependencies")
+    );
     let rows = analysis
         .weights
         .iter()
@@ -310,20 +376,34 @@ fn weight_section(out: &mut String, analysis: &Analysis, top: usize, styles: &St
                 weight.kind.label().to_owned(),
                 weight.transitive.len().to_string(),
                 weight.exclusive.len().to_string(),
-                sizes.map_or_else(String::new, |sizes| format_bytes(bytes_of(sizes, &weight.exclusive))),
+                sizes.map_or_else(String::new, |sizes| {
+                    format_bytes(bytes_of(sizes, &weight.exclusive))
+                }),
                 proc_macros(graph, &weight.exclusive).to_string(),
             ]
         })
         .collect();
     table(
         out,
-        &["DEPENDENCY", "KIND", "CRATES", "ONLY IT NEEDS", "SIZE", "PROC MACROS"],
+        &[
+            "DEPENDENCY",
+            "KIND",
+            "CRATES",
+            "ONLY IT NEEDS",
+            "SIZE",
+            "PROC MACROS",
+        ],
         rows,
         &[false, false, true, true, true, true],
         sizes.is_none().then_some(4),
         styles,
     );
-    more(out, analysis.weights.len().saturating_sub(top), "dependency", "dependencies");
+    more(
+        out,
+        analysis.weights.len().saturating_sub(top),
+        "dependency",
+        "dependencies",
+    );
 }
 
 fn heavy_section(out: &mut String, analysis: &Analysis, top: usize, styles: &Styles) {
@@ -331,7 +411,11 @@ fn heavy_section(out: &mut String, analysis: &Analysis, top: usize, styles: &Sty
         return;
     }
     let graph = &analysis.graph;
-    let _ = writeln!(out, "\n{}", styles.paint(styles.section, "Heavy proc macros and build scripts"));
+    let _ = writeln!(
+        out,
+        "\n{}",
+        styles.paint(styles.section, "Heavy proc macros and build scripts")
+    );
     let rows = analysis
         .heavy
         .iter()
@@ -358,11 +442,19 @@ fn heavy_section(out: &mut String, analysis: &Analysis, top: usize, styles: &Sty
         analysis.sizes.is_none().then_some(2),
         styles,
     );
-    more(out, analysis.heavy.len().saturating_sub(top), "crate", "crates");
+    more(
+        out,
+        analysis.heavy.len().saturating_sub(top),
+        "crate",
+        "crates",
+    );
 }
 
 fn proc_macros(graph: &Graph, packages: &[usize]) -> usize {
-    packages.iter().filter(|&&p| graph.packages[p].proc_macro).count()
+    packages
+        .iter()
+        .filter(|&&p| graph.packages[p].proc_macro)
+        .count()
 }
 
 fn heavy_kind(package: &Package) -> &'static str {
@@ -379,7 +471,9 @@ fn heavy_kind(package: &Package) -> &'static str {
 fn path_text(graph: &Graph, path: &[usize], duplicated: &BTreeSet<&str>) -> String {
     let label = |position: usize, package: usize| {
         let package = &graph.packages[package];
-        if position + 1 == path.len() || (!package.member && duplicated.contains(package.name.as_str())) {
+        if position + 1 == path.len()
+            || (!package.member && duplicated.contains(package.name.as_str()))
+        {
             format!("{} {}", package.name, package.version)
         } else {
             package.name.clone()
@@ -417,7 +511,10 @@ fn fix_text(analysis: &Analysis, package: usize, cause: &Cause) -> String {
     match cause {
         Cause::Newest => String::new(),
         Cause::Deeper { through } => {
-            let mut all: Vec<&str> = through.iter().map(|&p| graph.packages[p].name.as_str()).collect();
+            let mut all: Vec<&str> = through
+                .iter()
+                .map(|&p| graph.packages[p].name.as_str())
+                .collect();
             all.dedup();
             let shown: Vec<&str> = all.iter().take(2).copied().collect();
             let rest = all.len().saturating_sub(shown.len());
@@ -428,7 +525,10 @@ fn fix_text(analysis: &Analysis, package: usize, cause: &Cause) -> String {
             text.push_str(", not direct dependencies");
             text
         }
-        Cause::Fixable { members, dependencies } => {
+        Cause::Fixable {
+            members,
+            dependencies,
+        } => {
             let mut parts = Vec::new();
             for &dependency in dependencies {
                 let holder = &graph.packages[dependency];
@@ -453,7 +553,10 @@ fn fix_text(analysis: &Analysis, package: usize, cause: &Cause) -> String {
                 if old.source.is_none() {
                     parts.push(format!("path dependency of {}", names(graph, members)));
                 } else {
-                    parts.push(format!("raise the requirement in {}", names(graph, members)));
+                    parts.push(format!(
+                        "raise the requirement in {}",
+                        names(graph, members)
+                    ));
                 }
             }
             parts.join(" and ")

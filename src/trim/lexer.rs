@@ -142,7 +142,8 @@ fn lex(src: &str, docs: bool, out: &mut Vec<Token>) {
             if docs {
                 let end = if depth == 0 { i - 2 } else { b.len() };
                 if let Some(text) = src.get(start..end.max(start)) {
-                    let doc = (text.starts_with('*') && !text.starts_with("**")) || text.starts_with('!');
+                    let doc =
+                        (text.starts_with('*') && !text.starts_with("**")) || text.starts_with('!');
                     if doc {
                         lex(&text[1..], false, out);
                     }
@@ -151,7 +152,11 @@ fn lex(src: &str, docs: bool, out: &mut Vec<Token>) {
             continue;
         }
         if let Some((quote, raw)) = string_start(b, i) {
-            let (content, end) = if raw { raw_string(src, quote) } else { quoted(src, quote) };
+            let (content, end) = if raw {
+                raw_string(src, quote)
+            } else {
+                quoted(src, quote)
+            };
             out.push(Token::Str(content));
             i = end;
             continue;
@@ -161,7 +166,10 @@ fn lex(src: &str, docs: bool, out: &mut Vec<Token>) {
             out.push(Token::Other);
             continue;
         }
-        if c == b'r' && b.get(i + 1) == Some(&b'#') && b.get(i + 2).is_some_and(|&n| is_ident_start(n)) {
+        if c == b'r'
+            && b.get(i + 1) == Some(&b'#')
+            && b.get(i + 2).is_some_and(|&n| is_ident_start(n))
+        {
             let end = ident_end(b, i + 2);
             out.push(Token::Ident(src[i + 2..end].to_owned()));
             i = end;
@@ -264,7 +272,14 @@ fn raw_string(src: &str, start: usize) -> (String, usize) {
     let body = i + 1;
     let mut j = body;
     while j < b.len() {
-        if b[j] == b'"' && b[j + 1..].iter().take(hashes).filter(|&&h| h == b'#').count() == hashes {
+        if b[j] == b'"'
+            && b[j + 1..]
+                .iter()
+                .take(hashes)
+                .filter(|&&h| h == b'#')
+                .count()
+                == hashes
+        {
             return (src[body..j].to_owned(), j + 1 + hashes);
         }
         j += 1;
@@ -311,23 +326,47 @@ mod tests {
             /* outer /* nested */ still comment */
             fn f<'a>(x: &'a str) -> char { let _ = r#"tokio::fs "quoted""#; let _ = "a\"b"; 'x' }
         "##;
-        assert_eq!(idents(src, false), ["fn", "f", "x", "str", "char", "let", "_", "let", "_"]);
+        assert_eq!(
+            idents(src, false),
+            ["fn", "f", "x", "str", "char", "let", "_", "let", "_"]
+        );
         let strings: Vec<Token> = tokenize(src, false)
             .into_iter()
             .filter(|token| matches!(token, Token::Str(_)))
             .collect();
-        assert_eq!(strings, [Token::Str("tokio::fs \"quoted\"".into()), Token::Str("a\\\"b".into())]);
+        assert_eq!(
+            strings,
+            [
+                Token::Str("tokio::fs \"quoted\"".into()),
+                Token::Str("a\\\"b".into())
+            ]
+        );
     }
 
     #[test]
     fn reads_doc_comments_as_code_when_asked() {
         let src = "/// tokio::spawn(x)\n//! use serde::Deserialize;\n//// not a doc\nfn f() {}\n";
-        assert_eq!(idents(src, true), ["tokio", "spawn", "x", "use", "serde", "Deserialize", "fn", "f"]);
+        assert_eq!(
+            idents(src, true),
+            [
+                "tokio",
+                "spawn",
+                "x",
+                "use",
+                "serde",
+                "Deserialize",
+                "fn",
+                "f"
+            ]
+        );
         assert_eq!(idents(src, false), ["fn", "f"]);
     }
 
     #[test]
     fn handles_raw_identifiers_and_byte_literals() {
-        assert_eq!(idents("r#type b'x' b\"y\" br#\"z\"# c\"w\"", false), ["type"]);
+        assert_eq!(
+            idents("r#type b'x' b\"y\" br#\"z\"# c\"w\"", false),
+            ["type"]
+        );
     }
 }

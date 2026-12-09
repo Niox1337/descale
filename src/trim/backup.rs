@@ -35,12 +35,19 @@ impl Backup {
                 Ok(bytes) => Some(bytes),
                 Err(err) if err.kind() == io::ErrorKind::NotFound => None,
                 Err(source) => {
-                    return Err(Error::Io { context: format!("failed to read {}", path.display()), source });
+                    return Err(Error::Io {
+                        context: format!("failed to read {}", path.display()),
+                        source,
+                    });
                 }
             };
             files.push((path.clone(), bytes));
         }
-        Ok(Self { files, armed: true, journal: None })
+        Ok(Self {
+            files,
+            armed: true,
+            journal: None,
+        })
     }
 
     /// A backup whose original bytes are also saved in the journal directory of `root`, for
@@ -48,9 +55,15 @@ impl Backup {
     pub fn journaled(paths: &[PathBuf], root: &Path) -> Result<Self, Error> {
         let mut backup = Self::new(paths)?;
         let dir = journal_dir(root);
-        let io_error = |source| Error::Io { context: format!("failed to write the backup in {}", dir.display()), source };
+        let io_error = |source| Error::Io {
+            context: format!("failed to write the backup in {}", dir.display()),
+            source,
+        };
         if dir.join("journal").exists() {
-            return Err(Error::Trim(format!("a backup of an earlier run is still in {}", dir.display())));
+            return Err(Error::Trim(format!(
+                "a backup of an earlier run is still in {}",
+                dir.display()
+            )));
         }
         fs::create_dir_all(&dir).map_err(io_error)?;
         let mut journal = format!("{HEADER}\npid {}\n", std::process::id());
@@ -70,7 +83,10 @@ impl Backup {
 
     /// The saved bytes of `path`, `None` when the file did not exist or is not part of the backup.
     pub fn original(&self, path: &Path) -> Option<&[u8]> {
-        self.files.iter().find(|(known, _)| known == path).and_then(|(_, bytes)| bytes.as_deref())
+        self.files
+            .iter()
+            .find(|(known, _)| known == path)
+            .and_then(|(_, bytes)| bytes.as_deref())
     }
 
     pub fn paths(&self) -> impl Iterator<Item = &Path> {
@@ -82,7 +98,10 @@ impl Backup {
         let mut first_error = None;
         for (path, bytes) in &self.files {
             if let Err(source) = put_back(path, bytes.as_deref()) {
-                first_error.get_or_insert(Error::Io { context: format!("failed to restore {}", path.display()), source });
+                first_error.get_or_insert(Error::Io {
+                    context: format!("failed to restore {}", path.display()),
+                    source,
+                });
             }
         }
         if first_error.is_none() {
@@ -117,7 +136,10 @@ impl Drop for Backup {
 /// Writes `bytes` to `path` through a temporary file and a rename, so the file is never half
 /// written. The permissions of an existing file are kept.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+    let name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
     let temporary = path.with_file_name(format!(".{name}.descale-tmp"));
     fs::write(&temporary, bytes)?;
     if let Ok(metadata) = fs::metadata(path) {
@@ -134,14 +156,24 @@ fn put_back(path: &Path, bytes: Option<&[u8]>) -> io::Result<()> {
     }
     match bytes {
         Some(bytes) => write_atomic(path, bytes),
-        None => fs::remove_file(path).or_else(|err| if err.kind() == io::ErrorKind::NotFound { Ok(()) } else { Err(err) }),
+        None => fs::remove_file(path).or_else(|err| {
+            if err.kind() == io::ErrorKind::NotFound {
+                Ok(())
+            } else {
+                Err(err)
+            }
+        }),
     }
 }
 
 /// The journal directory for the workspace at `root`: inside the git directory, which git
 /// ignores and keeps, or inside `target` outside a repository.
 pub fn journal_dir(root: &Path) -> PathBuf {
-    let output = Command::new("git").arg("-C").arg(root).args(["rev-parse", "--absolute-git-dir"]).output();
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["rev-parse", "--absolute-git-dir"])
+        .output();
     match output {
         Ok(output) if output.status.success() => {
             PathBuf::from(String::from_utf8_lossy(&output.stdout).trim()).join(JOURNAL)
@@ -154,10 +186,15 @@ pub fn journal_dir(root: &Path) -> PathBuf {
 /// Refuses while the run that wrote the journal is still alive.
 pub fn recover(root: &Path) -> Result<Option<String>, Error> {
     let dir = journal_dir(root);
-    let Ok(text) = fs::read_to_string(dir.join("journal")) else { return Ok(None) };
+    let Ok(text) = fs::read_to_string(dir.join("journal")) else {
+        return Ok(None);
+    };
     let mut lines = text.lines();
     if lines.next() != Some(HEADER) {
-        return Err(Error::Trim(format!("unreadable backup in {}, restore the files it holds by hand", dir.display())));
+        return Err(Error::Trim(format!(
+            "unreadable backup in {}, restore the files it holds by hand",
+            dir.display()
+        )));
     }
     let mut restored = Vec::new();
     let mut entries = Vec::new();
@@ -172,36 +209,50 @@ pub fn recover(root: &Path) -> Result<Option<String>, Error> {
                     )));
                 }
             }
-            (Some(kind @ ("file" | "missing")), Some(index), Some(path)) => entries.push((kind == "file", index.to_owned(), PathBuf::from(path))),
+            (Some(kind @ ("file" | "missing")), Some(index), Some(path)) => {
+                entries.push((kind == "file", index.to_owned(), PathBuf::from(path)))
+            }
             _ => {}
         }
     }
     for (exists, index, path) in entries {
         let bytes = if exists {
-            Some(fs::read(dir.join(format!("{index}.orig"))).map_err(|source| Error::Io {
-                context: format!("failed to read the backup of {}", path.display()),
-                source,
-            })?)
+            Some(
+                fs::read(dir.join(format!("{index}.orig"))).map_err(|source| Error::Io {
+                    context: format!("failed to read the backup of {}", path.display()),
+                    source,
+                })?,
+            )
         } else {
             None
         };
         if fs::read(&path).ok() != bytes {
-            put_back(&path, bytes.as_deref())
-                .map_err(|source| Error::Io { context: format!("failed to restore {}", path.display()), source })?;
+            put_back(&path, bytes.as_deref()).map_err(|source| Error::Io {
+                context: format!("failed to restore {}", path.display()),
+                source,
+            })?;
             restored.push(path.display().to_string());
         }
     }
-    fs::remove_dir_all(&dir).map_err(|source| Error::Io { context: format!("failed to remove {}", dir.display()), source })?;
+    fs::remove_dir_all(&dir).map_err(|source| Error::Io {
+        context: format!("failed to remove {}", dir.display()),
+        source,
+    })?;
     Ok(Some(if restored.is_empty() {
         "Removed the backup of an interrupted descale trim --fix, every file already had its original content".to_owned()
     } else {
-        format!("Restored {} from the backup of an interrupted descale trim --fix", restored.join(", "))
+        format!(
+            "Restored {} from the backup of an interrupted descale trim --fix",
+            restored.join(", ")
+        )
     }))
 }
 
 #[cfg(unix)]
 fn alive(pid: u32) -> bool {
-    let Ok(pid) = libc::pid_t::try_from(pid) else { return false };
+    let Ok(pid) = libc::pid_t::try_from(pid) else {
+        return false;
+    };
     // SAFETY: signal 0 only checks whether the process exists.
     let result = unsafe { libc::kill(pid, 0) };
     result == 0 || io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
@@ -234,7 +285,7 @@ mod tests {
         assert_eq!(fs::read(&manifest).unwrap(), b"# comment\r\n[package]\n");
         assert!(!lock.exists());
 
-        let backup = Backup::new(&[manifest.clone()]).unwrap();
+        let backup = Backup::new(std::slice::from_ref(&manifest)).unwrap();
         fs::write(&manifest, "kept").unwrap();
         backup.keep();
         assert_eq!(fs::read_to_string(&manifest).unwrap(), "kept");

@@ -125,7 +125,12 @@ pub fn inspect(dir: &Path, cutoff: Option<SystemTime>) -> Vec<Finding> {
 
 fn sorted_children(dir: &Path) -> Vec<PathBuf> {
     let mut children: Vec<PathBuf> = fs::read_dir(dir)
-        .map(|entries| entries.filter_map(Result::ok).map(|entry| entry.path()).collect())
+        .map(|entries| {
+            entries
+                .filter_map(Result::ok)
+                .map(|entry| entry.path())
+                .collect()
+        })
         .unwrap_or_default();
     children.sort();
     children
@@ -173,7 +178,12 @@ mod tests {
                 age(&entry.unwrap().path(), by);
             }
         } else {
-            File::options().write(true).open(path).unwrap().set_modified(time).unwrap();
+            File::options()
+                .write(true)
+                .open(path)
+                .unwrap()
+                .set_modified(time)
+                .unwrap();
         }
     }
 
@@ -205,8 +215,14 @@ mod tests {
             "s-a2-3-svh3",
             "s-a3-4-working",
         ];
-        let sessions: Vec<_> = names.iter().map(|name| parse_session(name).unwrap()).collect();
-        let old: Vec<&str> = superseded(&sessions).iter().map(|s| s.name.as_str()).collect();
+        let sessions: Vec<_> = names
+            .iter()
+            .map(|name| parse_session(name).unwrap())
+            .collect();
+        let old: Vec<&str> = superseded(&sessions)
+            .iter()
+            .map(|s| s.name.as_str())
+            .collect();
         assert_eq!(old, ["s-a0-1-svh1", "s-a1-2-working"]);
 
         let only_working = [parse_session("s-a0-1-working").unwrap()];
@@ -236,7 +252,10 @@ mod tests {
         });
         assert_eq!(
             stale,
-            Some((root.join("old-1abc"), vec![root.join("old-1abc/s-a0-1.lock")]))
+            Some((
+                root.join("old-1abc"),
+                vec![root.join("old-1abc/s-a0-1.lock")]
+            ))
         );
 
         assert!(

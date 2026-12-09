@@ -29,7 +29,13 @@ pub fn resolve(workspace: &Path) -> Result<BuildDirs, Error> {
     let output = Command::new("cargo")
         .current_dir(workspace)
         .env("RUSTUP_AUTO_INSTALL", "0")
-        .args(["metadata", "--format-version", "1", "--no-deps", "--manifest-path"])
+        .args([
+            "metadata",
+            "--format-version",
+            "1",
+            "--no-deps",
+            "--manifest-path",
+        ])
         .arg(workspace.join("Cargo.toml"))
         .output()
         .map_err(|source| Error::Io {
@@ -47,7 +53,11 @@ pub fn resolve(workspace: &Path) -> Result<BuildDirs, Error> {
 /// installed gets the command that installs it.
 fn error_message(stderr: &[u8]) -> String {
     let stderr = String::from_utf8_lossy(stderr);
-    let lines: Vec<&str> = stderr.lines().map(str::trim).filter(|line| !line.is_empty()).collect();
+    let lines: Vec<&str> = stderr
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect();
     let position = lines.iter().position(|line| line.starts_with("error"));
     let line = position
         .map(|index| lines[index])
@@ -121,7 +131,10 @@ pub fn resolve_packages(workspace: &Path) -> Result<Packages, Error> {
     })?;
     let locked = parse_lock_file(&text);
     if locked.is_empty() {
-        return Err(Error::Cargo(format!("{} lists no packages", lock_file.display())));
+        return Err(Error::Cargo(format!(
+            "{} lists no packages",
+            lock_file.display()
+        )));
     }
     for package in locked {
         packages.names.insert(package.name.clone());
@@ -220,7 +233,9 @@ fn parse_packages(json: &[u8]) -> Result<Packages, Error> {
     for package in packages {
         let text = |key: &str| package.get(key).and_then(Value::as_str);
         let (Some(name), Some(version)) = (text("name"), text("version")) else {
-            return Err(Error::Cargo("cargo metadata listed a package without name or version".to_owned()));
+            return Err(Error::Cargo(
+                "cargo metadata listed a package without name or version".to_owned(),
+            ));
         };
         let name = name.replace('-', "_");
         if text("id").is_some_and(|id| members.contains(id)) {
@@ -284,13 +299,23 @@ pub fn resolve_graph(dir: &Path, extra: &[&str]) -> Result<Value, Error> {
     let mut args = vec!["metadata", "--format-version", "1"];
     args.extend_from_slice(extra);
     let output = locked_offline(dir, &args)?;
-    serde_json::from_slice(&output).map_err(|err| Error::Cargo(format!("unreadable cargo metadata output: {err}")))
+    serde_json::from_slice(&output)
+        .map_err(|err| Error::Cargo(format!("unreadable cargo metadata output: {err}")))
 }
 
 /// Runs `cargo tree --workspace --prefix depth` with `edges` such as `normal,build` and the
 /// `format` string. Without `target` Cargo picks the platform from its configuration.
 pub fn tree(dir: &Path, edges: &str, format: &str, target: Option<&str>) -> Result<String, Error> {
-    let mut args = vec!["tree", "--workspace", "--prefix", "depth", "-e", edges, "--format", format];
+    let mut args = vec![
+        "tree",
+        "--workspace",
+        "--prefix",
+        "depth",
+        "-e",
+        edges,
+        "--format",
+        format,
+    ];
     if let Some(target) = target {
         args.extend(["--target", target]);
     }
@@ -347,7 +372,9 @@ pub fn target_cfg(dir: &Path, triple: &str, cfgs: &[String]) -> Result<String, E
 /// hashes relative to the workspace root so their units look identical in every worktree.
 /// The dependency graph is resolved, offline first.
 pub fn local_packages(workspace: &Path) -> Result<BTreeSet<String>, Error> {
-    let root = workspace.canonicalize().unwrap_or_else(|_| workspace.to_path_buf());
+    let root = workspace
+        .canonicalize()
+        .unwrap_or_else(|_| workspace.to_path_buf());
     let mut last_error = None;
     for offline in [true, false] {
         let mut command = Command::new("cargo");
@@ -391,9 +418,13 @@ fn parse_local_packages(json: &[u8], root: &Path) -> Result<BTreeSet<String>, Er
         let manifest = package.get("manifest_path").and_then(Value::as_str);
         let inside = manifest.is_some_and(|path| {
             let path = Path::new(path);
-            path.canonicalize().unwrap_or_else(|_| path.to_path_buf()).starts_with(root)
+            path.canonicalize()
+                .unwrap_or_else(|_| path.to_path_buf())
+                .starts_with(root)
         });
-        if let (true, true, Some(name)) = (local, inside, package.get("name").and_then(Value::as_str)) {
+        if let (true, true, Some(name)) =
+            (local, inside, package.get("name").and_then(Value::as_str))
+        {
             names.insert(name.replace('-', "_"));
         }
     }
@@ -499,8 +530,16 @@ mod tests {
             {"name":"proc-macro2","version":"1.0.86","id":"registry+x#proc-macro2@1.0.86","source":"registry+x","manifest_path":"/r/p/Cargo.toml"}
         ],"workspace_members":["path+file:///w#my-app@0.1.0"],"workspace_root":"/w","target_directory":"/w/target","version":1}"#;
         let packages = parse_packages(json).unwrap();
-        assert!(packages.live.contains(&("serde".to_owned(), "1.0.200".to_owned())));
-        assert!(packages.live.contains(&("proc_macro2".to_owned(), "1.0.86".to_owned())));
+        assert!(
+            packages
+                .live
+                .contains(&("serde".to_owned(), "1.0.200".to_owned()))
+        );
+        assert!(
+            packages
+                .live
+                .contains(&("proc_macro2".to_owned(), "1.0.86".to_owned()))
+        );
         assert_eq!(packages.workspace.iter().collect::<Vec<_>>(), ["my_app"]);
         assert_eq!(packages.local_roots, [PathBuf::from("/w")]);
         assert_eq!(packages.local.iter().collect::<Vec<_>>(), ["my_app"]);
@@ -527,8 +566,17 @@ version = "0.1.0"
         let packages = parse_lock_file(text);
         let summary: Vec<(&str, &str, bool)> = packages
             .iter()
-            .map(|package| (package.name.as_str(), package.version.as_str(), package.local))
+            .map(|package| {
+                (
+                    package.name.as_str(),
+                    package.version.as_str(),
+                    package.local,
+                )
+            })
             .collect();
-        assert_eq!(summary, [("proc_macro2", "1.0.86", false), ("my_app", "0.1.0", true)]);
+        assert_eq!(
+            summary,
+            [("proc_macro2", "1.0.86", false), ("my_app", "0.1.0", true)]
+        );
     }
 }

@@ -28,7 +28,13 @@ const HINT_FILE_LIMIT: usize = 500;
 const HINT_PATH_LIMIT: usize = 512;
 
 /// Marker entries that identify a profile directory such as `target/debug`.
-const PROFILE_MARKERS: [&str; 5] = [".cargo-lock", ".fingerprint", "build", "deps", "incremental"];
+const PROFILE_MARKERS: [&str; 5] = [
+    ".cargo-lock",
+    ".fingerprint",
+    "build",
+    "deps",
+    "incremental",
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Layout {
@@ -224,7 +230,12 @@ impl Scanner<'_> {
     }
 
     /// Handles an entry of `build`, either `<name>-<hash>` (legacy) or `<name>/<hash>` (v2).
-    fn build_entry(&mut self, profile: &str, legacy: &mut BTreeMap<String, LegacyUnit>, entry: Child) {
+    fn build_entry(
+        &mut self,
+        profile: &str,
+        legacy: &mut BTreeMap<String, LegacyUnit>,
+        entry: Child,
+    ) {
         if !entry.is_dir {
             self.found.other.push(entry.path);
             return;
@@ -264,9 +275,9 @@ pub fn looks_like_build_dir(dir: &Path) -> bool {
     let Ok(entries) = fs::read_dir(dir) else {
         return false;
     };
-    entries
-        .filter_map(Result::ok)
-        .any(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()) && is_profile_root(&entry.path()))
+    entries.filter_map(Result::ok).any(|entry| {
+        entry.file_type().is_ok_and(|kind| kind.is_dir()) && is_profile_root(&entry.path())
+    })
 }
 
 /// Reads the source files listed in the dep-info files that sit next to the final artifacts
@@ -325,7 +336,7 @@ fn collect_profile_roots(dir: &Path, depth: usize, found: &mut Vec<PathBuf>) {
 /// does not have, dep-info files and other artifacts carry the crate name as it is.
 fn artifact_crate_name<'a>(parts: &NameParts<'a>) -> &'a str {
     const LIBRARY_EXTENSIONS: [&str; 5] = [".rlib", ".rmeta", ".so", ".dylib", ".a"];
-    let library = LIBRARY_EXTENSIONS.iter().any(|ext| parts.rest == *ext);
+    let library = LIBRARY_EXTENSIONS.contains(&parts.rest);
     match parts.name.strip_prefix("lib") {
         Some(name) if library && !name.is_empty() => name,
         _ => parts.name,
@@ -345,7 +356,10 @@ fn is_profile_root(dir: &Path) -> bool {
 }
 
 fn is_hash(text: &str) -> bool {
-    text.len() == HASH_LEN && text.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    text.len() == HASH_LEN
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 /// A file or directory name split around a unit hash.
@@ -365,7 +379,10 @@ fn split_hash(file_name: &str) -> Option<NameParts<'_>> {
             continue;
         }
         let hash_end = index + 1 + HASH_LEN;
-        let Some(hash) = file_name.get(index + 1..hash_end).filter(|text| is_hash(text)) else {
+        let Some(hash) = file_name
+            .get(index + 1..hash_end)
+            .filter(|text| is_hash(text))
+        else {
             continue;
         };
         if hash_end == bytes.len() || bytes[hash_end] == b'.' {
@@ -415,7 +432,10 @@ pub fn dep_info_entries(path: &Path) -> Vec<PathBuf> {
     let Ok(file) = fs::File::open(path) else {
         return Vec::new();
     };
-    if BufReader::new(file.take(DEP_INFO_LINE_LIMIT)).read_line(&mut line).is_err() {
+    if BufReader::new(file.take(DEP_INFO_LINE_LIMIT))
+        .read_line(&mut line)
+        .is_err()
+    {
         return Vec::new();
     }
     let Some((_, sources)) = line.split_once(": ") else {
@@ -495,7 +515,10 @@ mod tests {
             split_hash("itoa-06a19cdac396b6d9.itoa.89660c9935304b11-cgu.0.rcgu.o").map(|p| p.hash),
             Some(HASH_A)
         );
-        assert_eq!(split_hash("itoa-06a19cdac396b6d9").map(|p| p.rest), Some(""));
+        assert_eq!(
+            split_hash("itoa-06a19cdac396b6d9").map(|p| p.rest),
+            Some("")
+        );
         assert_eq!(split_hash("libitoa.rlib"), None);
         assert_eq!(split_hash("itoa-06a19cdac396b6dX.rlib"), None);
         assert_eq!(split_hash("itoa-06a19cdac396b6d9x"), None);
@@ -507,16 +530,31 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         write(root, "debug/.cargo-lock", 0);
-        write(root, &format!("debug/build/itoa/{HASH_A}/out/libitoa.rlib"), 40_000);
-        write(root, &format!("debug/build/itoa/{HASH_A}/fingerprint/lib-itoa"), 10_000);
-        write(root, &format!("debug/build/app/{HASH_B}/out/libapp.rlib"), 20_000);
+        write(
+            root,
+            &format!("debug/build/itoa/{HASH_A}/out/libitoa.rlib"),
+            40_000,
+        );
+        write(
+            root,
+            &format!("debug/build/itoa/{HASH_A}/fingerprint/lib-itoa"),
+            10_000,
+        );
+        write(
+            root,
+            &format!("debug/build/app/{HASH_B}/out/libapp.rlib"),
+            20_000,
+        );
         write(root, "debug/incremental/app-1abc/query-cache.bin", 100_000);
         write(root, "debug/app", 80_000);
         write(root, "doc/app/index.html", 30_000);
 
         let usage = scan(root, &mut Walker::new());
 
-        assert_eq!(usage.layouts.iter().copied().collect::<Vec<_>>(), [Layout::V2]);
+        assert_eq!(
+            usage.layouts.iter().copied().collect::<Vec<_>>(),
+            [Layout::V2]
+        );
         assert_eq!(
             unit_names(&usage),
             [
@@ -530,7 +568,7 @@ mod tests {
             .find(|(key, _)| key.name == "itoa")
             .map(|(_, bytes)| *bytes)
             .unwrap();
-        assert!(itoa >= 50_000 && itoa < 50_000 + SLACK, "itoa was {itoa}");
+        assert!((50_000..50_000 + SLACK).contains(&itoa), "itoa was {itoa}");
         assert!(usage.incremental >= 100_000 && usage.incremental < 100_000 + SLACK);
         assert!(usage.total >= 280_000, "total was {}", usage.total);
     }
@@ -539,15 +577,30 @@ mod tests {
     fn scans_legacy_units_across_deps_fingerprint_and_build() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
-        write(root, &format!("release/.fingerprint/proc-macro2-{HASH_A}/lib-proc_macro2"), 5_000);
-        write(root, &format!("release/deps/libproc_macro2-{HASH_A}.rlib"), 60_000);
+        write(
+            root,
+            &format!("release/.fingerprint/proc-macro2-{HASH_A}/lib-proc_macro2"),
+            5_000,
+        );
+        write(
+            root,
+            &format!("release/deps/libproc_macro2-{HASH_A}.rlib"),
+            60_000,
+        );
         write(root, &format!("release/deps/proc_macro2-{HASH_A}.d"), 1_000);
-        write(root, &format!("release/build/proc-macro2-{HASH_B}/out/generated.rs"), 7_000);
+        write(
+            root,
+            &format!("release/build/proc-macro2-{HASH_B}/out/generated.rs"),
+            7_000,
+        );
         write(root, "release/deps/not-a-unit.txt", 3_000);
 
         let usage = scan(root, &mut Walker::new());
 
-        assert_eq!(usage.layouts.iter().copied().collect::<Vec<_>>(), [Layout::Legacy]);
+        assert_eq!(
+            usage.layouts.iter().copied().collect::<Vec<_>>(),
+            [Layout::Legacy]
+        );
         assert_eq!(usage.units.len(), 2);
         let compiled = usage
             .units
@@ -556,7 +609,11 @@ mod tests {
             .map(|(key, bytes)| (key.name.clone(), *bytes))
             .unwrap();
         assert_eq!(compiled.0, "proc-macro2");
-        assert!(compiled.1 >= 66_000 && compiled.1 < 66_000 + SLACK, "bytes were {}", compiled.1);
+        assert!(
+            compiled.1 >= 66_000 && compiled.1 < 66_000 + SLACK,
+            "bytes were {}",
+            compiled.1
+        );
         assert!(usage.total >= 76_000);
     }
 
@@ -564,8 +621,16 @@ mod tests {
     fn names_legacy_units_without_a_fingerprint_by_their_crate() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
-        write(root, &format!("debug/deps/libproc_macro2-{HASH_A}.rlib"), 6_000);
-        write(root, &format!("debug/deps/libproc_macro2-{HASH_A}.rmeta"), 1_000);
+        write(
+            root,
+            &format!("debug/deps/libproc_macro2-{HASH_A}.rlib"),
+            6_000,
+        );
+        write(
+            root,
+            &format!("debug/deps/libproc_macro2-{HASH_A}.rmeta"),
+            1_000,
+        );
         write(root, &format!("debug/deps/libsyn-{HASH_B}.rlib"), 6_000);
         write(root, "debug/.cargo-lock", 0);
 
@@ -584,7 +649,11 @@ mod tests {
     fn attributes_legacy_examples_to_their_unit() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
-        write(root, &format!("debug/.fingerprint/app-{HASH_A}/example-chat"), 1_000);
+        write(
+            root,
+            &format!("debug/.fingerprint/app-{HASH_A}/example-chat"),
+            1_000,
+        );
         write(root, &format!("debug/examples/chat-{HASH_A}"), 50_000);
         write(root, &format!("debug/examples/chat-{HASH_A}.d"), 1_000);
         write(root, "debug/examples/chat", 50_000);
@@ -595,14 +664,21 @@ mod tests {
         assert_eq!(usage.units.len(), 1);
         let (key, bytes) = usage.units.iter().next().unwrap();
         assert_eq!(key.hash, HASH_A);
-        assert!(*bytes >= 52_000 && *bytes < 52_000 + SLACK, "bytes were {bytes}");
+        assert!(
+            *bytes >= 52_000 && *bytes < 52_000 + SLACK,
+            "bytes were {bytes}"
+        );
     }
 
     #[test]
     fn finds_profiles_below_a_target_triple_directory() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
-        write(root, &format!("aarch64-apple-darwin/debug/build/itoa/{HASH_A}/out/x"), 4_096);
+        write(
+            root,
+            &format!("aarch64-apple-darwin/debug/build/itoa/{HASH_A}/out/x"),
+            4_096,
+        );
         let usage = scan(root, &mut Walker::new());
         let key = usage.units.keys().next().unwrap();
         assert_eq!(key.profile, "aarch64-apple-darwin/debug");
@@ -612,8 +688,16 @@ mod tests {
     fn finds_profiles_three_levels_below_the_root() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
-        write(root, &format!("analyzer/aarch64-apple-darwin/debug/build/itoa/{HASH_A}/out/x"), 4_096);
-        write(root, "analyzer/aarch64-apple-darwin/debug/incremental/app-1/data", 20_000);
+        write(
+            root,
+            &format!("analyzer/aarch64-apple-darwin/debug/build/itoa/{HASH_A}/out/x"),
+            4_096,
+        );
+        write(
+            root,
+            "analyzer/aarch64-apple-darwin/debug/incremental/app-1/data",
+            20_000,
+        );
         write(root, "analyzer/aarch64-apple-darwin/a/b/ignored", 1_000);
         let usage = scan(root, &mut Walker::new());
         let key = usage.units.keys().next().unwrap();
@@ -652,7 +736,11 @@ mod tests {
     fn reads_escaped_spaces_in_dep_info() {
         let dir = tempfile::tempdir().unwrap();
         let info = dir.path().join("spaced.d");
-        fs::write(&info, "/t/out.rlib: /work/my\\ app/src/lib.rs /work/my\\ app/src/a.rs\n").unwrap();
+        fs::write(
+            &info,
+            "/t/out.rlib: /work/my\\ app/src/lib.rs /work/my\\ app/src/a.rs\n",
+        )
+        .unwrap();
         assert_eq!(
             dep_info_sources(&info),
             [

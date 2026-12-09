@@ -192,23 +192,33 @@ impl Graph {
                 .and_then(Value::as_array)
                 .map(|features| features.iter().filter_map(Value::as_str).collect());
             let mut merged: BTreeMap<usize, Kinds> = BTreeMap::new();
-            for dep in node.get("deps").and_then(Value::as_array).into_iter().flatten() {
-                let Some(&to) = dep.get("pkg").and_then(Value::as_str).and_then(|id| index.get(id)) else {
+            for dep in node
+                .get("deps")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+            {
+                let Some(&to) = dep
+                    .get("pkg")
+                    .and_then(Value::as_str)
+                    .and_then(|id| index.get(id))
+                else {
                     continue;
                 };
                 let extern_name = dep.get("name").and_then(Value::as_str).unwrap_or_default();
-                let declared: Vec<(Option<&str>, Option<&str>)> = match dep.get("dep_kinds").and_then(Value::as_array) {
-                    Some(listed) if !listed.is_empty() => listed
-                        .iter()
-                        .map(|kind| {
-                            (
-                                kind.get("kind").and_then(Value::as_str),
-                                kind.get("target").and_then(Value::as_str),
-                            )
-                        })
-                        .collect(),
-                    _ => vec![(None, None)],
-                };
+                let declared: Vec<(Option<&str>, Option<&str>)> =
+                    match dep.get("dep_kinds").and_then(Value::as_array) {
+                        Some(listed) if !listed.is_empty() => listed
+                            .iter()
+                            .map(|kind| {
+                                (
+                                    kind.get("kind").and_then(Value::as_str),
+                                    kind.get("target").and_then(Value::as_str),
+                                )
+                            })
+                            .collect(),
+                        _ => vec![(None, None)],
+                    };
                 for (kind, target) in declared {
                     if let (Some(platform), Some(target)) = (platform, target) {
                         if !platform.matches(target) {
@@ -270,7 +280,9 @@ impl Graph {
                     continue;
                 }
                 let mut package = match &listing {
-                    Some(listing) => listing.find(named).map(|found| listing.packages[found].clone()),
+                    Some(listing) => listing
+                        .find(named)
+                        .map(|found| listing.packages[found].clone()),
                     None => None,
                 }
                 .unwrap_or_else(|| package_from_tree(named));
@@ -284,8 +296,15 @@ impl Graph {
         for &member in &members {
             packages[member].member = true;
         }
-        let ids: HashMap<&str, usize> = packages.iter().enumerate().map(|(i, p)| (p.id.as_str(), i)).collect();
-        let declared = listing.as_ref().map(|listing| listing.declared_kinds(&ids)).unwrap_or_default();
+        let ids: HashMap<&str, usize> = packages
+            .iter()
+            .enumerate()
+            .map(|(i, p)| (p.id.as_str(), i))
+            .collect();
+        let declared = listing
+            .as_ref()
+            .map(|listing| listing.declared_kinds(&ids))
+            .unwrap_or_default();
 
         let mut merged: Vec<BTreeMap<usize, Kinds>> = vec![BTreeMap::new(); packages.len()];
         for &(from, to) in &build.edges {
@@ -313,7 +332,10 @@ impl Graph {
         let edges = merged
             .into_iter()
             .map(|targets| {
-                let mut list: Vec<Edge> = targets.into_iter().map(|(to, kinds)| Edge { to, kinds }).collect();
+                let mut list: Vec<Edge> = targets
+                    .into_iter()
+                    .map(|(to, kinds)| Edge { to, kinds })
+                    .collect();
                 list.sort_by(|a, b| order(&a.to, &b.to));
                 list
             })
@@ -339,13 +361,20 @@ impl Graph {
             .map(|edge| edge.to)
             .collect();
         if self.packages[package].proc_macro {
-            roots.extend(self.edges[package].iter().filter(|edge| edge.kinds.normal).map(|edge| edge.to));
+            roots.extend(
+                self.edges[package]
+                    .iter()
+                    .filter(|edge| edge.kinds.normal)
+                    .map(|edge| edge.to),
+            );
         }
         if roots.is_empty() {
             return Vec::new();
         }
         let seen = self.reach(&roots, false, None);
-        (0..seen.len()).filter(|&index| seen[index] && index != package).collect()
+        (0..seen.len())
+            .filter(|&index| seen[index] && index != package)
+            .collect()
     }
 
     /// Packages that build scripts and proc macros need, with the proc macros themselves.
@@ -423,7 +452,10 @@ impl Graph {
         let mut by_name: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
         for (index, package) in self.packages.iter().enumerate() {
             if reachable[index] {
-                by_name.entry(package.name.as_str()).or_default().push(index);
+                by_name
+                    .entry(package.name.as_str())
+                    .or_default()
+                    .push(index);
             }
         }
         by_name.retain(|_, packages| packages.len() > 1);
@@ -456,16 +488,22 @@ impl Graph {
                     .iter()
                     .map(|&package| {
                         let mut who = dependents[package].clone();
-                        who.sort_by(|a, b| by_name_and_version(&self.packages[*a], &self.packages[*b]));
+                        who.sort_by(|a, b| {
+                            by_name_and_version(&self.packages[*a], &self.packages[*b])
+                        });
                         who.dedup();
                         let reachable_by_workspace =
                             |from: usize| self.packages[from].member || direct[from];
                         let through: Vec<usize> = who
                             .iter()
                             .copied()
-                            .filter(|&from| !reachable_by_workspace(from) || self.packages[from].name == name)
+                            .filter(|&from| {
+                                !reachable_by_workspace(from) || self.packages[from].name == name
+                            })
                             .collect();
-                        let cause = if compare_versions(&self.packages[package].version, newest) == Ordering::Equal {
+                        let cause = if compare_versions(&self.packages[package].version, newest)
+                            == Ordering::Equal
+                        {
                             Cause::Newest
                         } else if who.iter().all(|&from| reachable_by_workspace(from)) {
                             // A dependent with the same name re-exports another version of itself.
@@ -477,7 +515,10 @@ impl Graph {
                             if members.is_empty() && dependencies.is_empty() {
                                 Cause::Deeper { through }
                             } else {
-                                Cause::Fixable { members, dependencies }
+                                Cause::Fixable {
+                                    members,
+                                    dependencies,
+                                }
                             }
                         } else {
                             Cause::Deeper { through }
@@ -538,8 +579,14 @@ impl Graph {
                     package,
                     kind,
                     members,
-                    transitive: (0..from_it.len()).filter(|&i| from_it[i]).filter(keep).collect(),
-                    exclusive: (0..base.len()).filter(|&i| base[i] && !remaining[i]).filter(keep).collect(),
+                    transitive: (0..from_it.len())
+                        .filter(|&i| from_it[i])
+                        .filter(keep)
+                        .collect(),
+                    exclusive: (0..base.len())
+                        .filter(|&i| base[i] && !remaining[i])
+                        .filter(keep)
+                        .collect(),
                 }
             })
             .collect()
@@ -580,14 +627,22 @@ impl Listing {
                 .and_then(Value::as_array)
                 .into_iter()
                 .flatten()
-                .filter_map(|target| target.get("name").and_then(Value::as_str).map(str::to_owned))
+                .filter_map(|target| {
+                    target
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned)
+                })
                 .collect();
             index.insert(id.clone(), packages.len());
             packages.push(Package {
                 targets,
                 name: text(package, "name")?.to_owned(),
                 version: text(package, "version")?.to_owned(),
-                source: package.get("source").and_then(Value::as_str).map(str::to_owned),
+                source: package
+                    .get("source")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
                 root: manifest.parent().map(PathBuf::from).unwrap_or_default(),
                 proc_macro: kinds.contains(&"proc-macro"),
                 build_script: kinds.contains(&"custom-build"),
@@ -620,7 +675,9 @@ impl Listing {
     /// The package that `cargo tree` prints as `named`.
     fn find(&self, named: &TreePackage) -> Option<usize> {
         let candidates: Vec<usize> = (0..self.packages.len())
-            .filter(|&i| self.packages[i].name == named.name && self.packages[i].version == named.version)
+            .filter(|&i| {
+                self.packages[i].name == named.name && self.packages[i].version == named.version
+            })
             .collect();
         if candidates.len() <= 1 {
             return candidates.first().copied();
@@ -631,7 +688,8 @@ impl Listing {
             (None, path) => plain_path(&package.root) == plain_path(Path::new(path)),
             (Some(own), text) => {
                 let bare = own.split_once('+').map_or(own.as_str(), |(_, rest)| rest);
-                !text.is_empty() && (bare.starts_with(text) || text.starts_with(bare) || own.contains(text))
+                !text.is_empty()
+                    && (bare.starts_with(text) || text.starts_with(bare) || own.contains(text))
             }
         };
         candidates
@@ -645,15 +703,33 @@ impl Listing {
     fn declared_kinds(&self, ids: &HashMap<&str, usize>) -> HashMap<(usize, usize), Kinds> {
         let mut found = HashMap::new();
         for node in &self.nodes {
-            let Some(&from) = node.get("id").and_then(Value::as_str).and_then(|id| ids.get(id)) else {
+            let Some(&from) = node
+                .get("id")
+                .and_then(Value::as_str)
+                .and_then(|id| ids.get(id))
+            else {
                 continue;
             };
-            for dep in node.get("deps").and_then(Value::as_array).into_iter().flatten() {
-                let Some(&to) = dep.get("pkg").and_then(Value::as_str).and_then(|id| ids.get(id)) else {
+            for dep in node
+                .get("deps")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+            {
+                let Some(&to) = dep
+                    .get("pkg")
+                    .and_then(Value::as_str)
+                    .and_then(|id| ids.get(id))
+                else {
                     continue;
                 };
                 let kinds: &mut Kinds = found.entry((from, to)).or_default();
-                for kind in dep.get("dep_kinds").and_then(Value::as_array).into_iter().flatten() {
+                for kind in dep
+                    .get("dep_kinds")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                {
                     match kind.get("kind").and_then(Value::as_str) {
                         Some("build") => kinds.build = true,
                         Some("dev") => kinds.dev = true,
@@ -684,7 +760,11 @@ fn package_from_tree(named: &TreePackage) -> Package {
         name: named.name.clone(),
         version: named.version.clone(),
         source,
-        root: if is_path { PathBuf::from(text) } else { PathBuf::new() },
+        root: if is_path {
+            PathBuf::from(text)
+        } else {
+            PathBuf::new()
+        },
         proc_macro: false,
         build_script: false,
         member: false,
@@ -697,7 +777,9 @@ pub fn plain_path(path: &Path) -> PathBuf {
     let text = path.to_string_lossy();
     match text.strip_prefix(r"\\?\UNC\") {
         Some(rest) => PathBuf::from(format!(r"\\{rest}")),
-        None => text.strip_prefix(r"\\?\").map_or_else(|| path.to_path_buf(), PathBuf::from),
+        None => text
+            .strip_prefix(r"\\?\")
+            .map_or_else(|| path.to_path_buf(), PathBuf::from),
     }
 }
 
@@ -725,9 +807,17 @@ impl Declaration<'_> {
     fn active(&self, manifest: &Value, enabled: &HashSet<&str>) -> bool {
         let normalize = |text: &str| text.replace('-', "_");
         let mut keys = Vec::new();
-        for dep in manifest.get("dependencies").and_then(Value::as_array).into_iter().flatten() {
+        for dep in manifest
+            .get("dependencies")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
             let field = |key: &str| dep.get(key).and_then(Value::as_str);
-            if field("name") != Some(self.name) || field("kind") != self.kind || field("target") != self.target {
+            if field("name") != Some(self.name)
+                || field("kind") != self.kind
+                || field("target") != self.target
+            {
                 continue;
             }
             let rename = field("rename");
@@ -835,7 +925,9 @@ pub mod tests {
             .iter()
             .map(|&(name, version, source)| {
                 let kind = match name {
-                    name if name.ends_with("derive") || name.ends_with("macros") => json!(["proc-macro"]),
+                    name if name.ends_with("derive") || name.ends_with("macros") => {
+                        json!(["proc-macro"])
+                    }
                     _ => json!(["lib"]),
                 };
                 let mut targets = vec![json!({"name": name, "kind": kind})];
@@ -949,17 +1041,32 @@ pub mod tests {
 ";
         let graph = Graph::from_trees(&Tree::parse(build), &Tree::parse(test), None).unwrap();
         let find = |name: &str, version: &str| {
-            graph.packages.iter().position(|p| p.name == name && p.version == version).unwrap()
+            graph
+                .packages
+                .iter()
+                .position(|p| p.name == name && p.version == version)
+                .unwrap()
         };
         let weights = graph.weights();
-        let bench = weights.iter().find(|w| w.package == find("bench", "1.0.0")).unwrap();
+        let bench = weights
+            .iter()
+            .find(|w| w.package == find("bench", "1.0.0"))
+            .unwrap();
         assert_eq!(bench.kind, DepKind::Dev);
-        assert_eq!(bench.exclusive, [find("bench", "1.0.0")], "fast is a normal dependency too");
+        assert_eq!(
+            bench.exclusive,
+            [find("bench", "1.0.0")],
+            "fast is a normal dependency too"
+        );
         assert_eq!(graph.feature_sets[find("fast", "1.0.0")], 2);
 
         let duplicates = graph.duplicates();
         assert_eq!(duplicates.len(), 1);
-        let old = duplicates[0].versions.iter().find(|v| v.package == find("compat", "1.0.0")).unwrap();
+        let old = duplicates[0]
+            .versions
+            .iter()
+            .find(|v| v.package == find("compat", "1.0.0"))
+            .unwrap();
         // compat 2.0.0 depends on compat 1.0.0 to re-export it, so upgrading compat is no fix.
         assert!(matches!(old.cause, Cause::Deeper { .. }), "{:?}", old.cause);
     }
@@ -972,7 +1079,10 @@ pub mod tests {
         assert_eq!(found, ["hash", "syn"]);
 
         let hash = &duplicates[0];
-        assert_eq!(names(&graph, &hash.versions[0].path), ["app 0.1.0", "hash 0.14.0"]);
+        assert_eq!(
+            names(&graph, &hash.versions[0].path),
+            ["app 0.1.0", "hash 0.14.0"]
+        );
         assert_eq!(
             names(&graph, &hash.versions[1].path),
             ["app 0.1.0", "web 1.0.0", "map 2.0.0", "hash 0.15.0"]
@@ -988,8 +1098,15 @@ pub mod tests {
         assert_eq!(hash.versions[1].cause, Cause::Newest);
 
         let syn = &duplicates[1];
-        assert_eq!(names(&graph, &syn.versions[0].path), ["app 0.1.0", "old-macros 0.3.0", "syn 1.0.109"]);
-        let Cause::Fixable { members, dependencies } = &syn.versions[0].cause else {
+        assert_eq!(
+            names(&graph, &syn.versions[0].path),
+            ["app 0.1.0", "old-macros 0.3.0", "syn 1.0.109"]
+        );
+        let Cause::Fixable {
+            members,
+            dependencies,
+        } = &syn.versions[0].cause
+        else {
             panic!("syn 1 should be fixable: {:?}", syn.versions[0].cause);
         };
         assert!(members.is_empty());
@@ -1017,7 +1134,10 @@ pub mod tests {
         let graph = Graph::parse(&metadata(&packages, &["app"], &deps), None).unwrap();
         let duplicates = graph.duplicates();
         let c = graph.packages.iter().position(|p| p.name == "c").unwrap();
-        assert_eq!(duplicates[0].versions[0].cause, Cause::Deeper { through: vec![c] });
+        assert_eq!(
+            duplicates[0].versions[0].cause,
+            Cause::Deeper { through: vec![c] }
+        );
         assert_eq!(
             names(&graph, &duplicates[0].versions[0].path),
             ["app 0.1.0", "a 1.0.0", "b 1.0.0", "c 1.0.0", "dup 1.0.0"]
@@ -1056,8 +1176,16 @@ pub mod tests {
             .iter()
             .map(|v| graph.packages[v.package].source_label())
             .collect();
-        assert!(labels.contains(&Some("git")) && labels.contains(&None), "{labels:?}");
-        assert!(duplicates[0].versions.iter().all(|v| v.cause == Cause::Newest));
+        assert!(
+            labels.contains(&Some("git")) && labels.contains(&None),
+            "{labels:?}"
+        );
+        assert!(
+            duplicates[0]
+                .versions
+                .iter()
+                .all(|v| v.cause == Cause::Newest)
+        );
     }
 
     #[test]
@@ -1072,11 +1200,20 @@ pub mod tests {
         };
         let web = weight("web");
         assert_eq!(web.kind, DepKind::Normal);
-        assert_eq!(names(&graph, &web.transitive), ["web 1.0.0", "map 2.0.0", "hash 0.15.0"]);
-        assert_eq!(names(&graph, &web.exclusive), ["web 1.0.0", "map 2.0.0", "hash 0.15.0"]);
+        assert_eq!(
+            names(&graph, &web.transitive),
+            ["web 1.0.0", "map 2.0.0", "hash 0.15.0"]
+        );
+        assert_eq!(
+            names(&graph, &web.exclusive),
+            ["web 1.0.0", "map 2.0.0", "hash 0.15.0"]
+        );
 
         let serde_derive = weight("serde_derive");
-        assert_eq!(names(&graph, &serde_derive.transitive), ["syn 2.0.100", "serde_derive 1.0.0"]);
+        assert_eq!(
+            names(&graph, &serde_derive.transitive),
+            ["syn 2.0.100", "serde_derive 1.0.0"]
+        );
         assert_eq!(
             names(&graph, &serde_derive.exclusive),
             ["syn 2.0.100", "serde_derive 1.0.0"],
@@ -1107,12 +1244,22 @@ pub mod tests {
         ];
         let graph = Graph::parse(&metadata(&packages, &["app", "core"], &deps), None).unwrap();
         let reachable = graph.reachable(true);
-        let bench = graph.packages.iter().position(|p| p.name == "bench").unwrap();
-        assert!(!reachable[bench], "dev dependencies of a non-member are never built");
+        let bench = graph
+            .packages
+            .iter()
+            .position(|p| p.name == "bench")
+            .unwrap();
+        assert!(
+            !reachable[bench],
+            "dev dependencies of a non-member are never built"
+        );
 
         let weights = graph.weights();
         assert_eq!(weights.len(), 1, "a workspace member is not a dependency");
-        assert_eq!(names(&graph, &weights[0].exclusive), ["lib 1.0.0", "leaf 1.0.0"]);
+        assert_eq!(
+            names(&graph, &weights[0].exclusive),
+            ["lib 1.0.0", "leaf 1.0.0"]
+        );
         assert_eq!(weights[0].members.len(), 2);
     }
 
@@ -1125,9 +1272,14 @@ pub mod tests {
             ("pinned", "1.0.0", CRATES),
             ("used", "1.0.0", CRATES),
         ];
-        let deps = [("app", "lib", "normal"), ("lib", "weak", "normal"), ("lib", "used", "normal")];
+        let deps = [
+            ("app", "lib", "normal"),
+            ("lib", "weak", "normal"),
+            ("lib", "used", "normal"),
+        ];
         let mut value = metadata(&packages, &["app"], &deps);
-        value["packages"][1]["features"] = json!({"std": ["weak?/std", "dep:used"], "static": ["dep:pinned"]});
+        value["packages"][1]["features"] =
+            json!({"std": ["weak?/std", "dep:used"], "static": ["dep:pinned"]});
         value["packages"][1]["dependencies"] = json!([
             {"name": "weak", "rename": null, "kind": null, "target": null, "optional": true},
             {"name": "used", "rename": null, "kind": null, "target": null, "optional": true},
@@ -1152,7 +1304,11 @@ pub mod tests {
         assert_eq!(names_reached, ["app", "lib", "used"]);
 
         let every_platform = Graph::parse(&value, None).unwrap();
-        let pinned = every_platform.packages.iter().position(|p| p.name == "pinned").unwrap();
+        let pinned = every_platform
+            .packages
+            .iter()
+            .position(|p| p.name == "pinned")
+            .unwrap();
         assert!(every_platform.reachable(true)[pinned]);
     }
 
@@ -1160,7 +1316,10 @@ pub mod tests {
     fn orders_versions_semantically() {
         assert_eq!(compare_versions("0.9.0", "0.10.0"), Ordering::Less);
         assert_eq!(compare_versions("1.0.0-rc.1", "1.0.0"), Ordering::Less);
-        assert_eq!(compare_versions("0.9.34+deprecated", "0.9.34"), Ordering::Equal);
+        assert_eq!(
+            compare_versions("0.9.34+deprecated", "0.9.34"),
+            Ordering::Equal
+        );
         assert_eq!(compare_versions("2.0.0", "1.99.99"), Ordering::Greater);
     }
 }

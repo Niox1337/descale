@@ -58,17 +58,29 @@ pub enum Category {
 }
 
 impl Category {
-    pub const ALL: [Category; 3] = [Category::Incremental, Category::Obsolete, Category::Leftover];
+    pub const ALL: [Category; 3] = [
+        Category::Incremental,
+        Category::Obsolete,
+        Category::Leftover,
+    ];
 }
 
 #[derive(Debug, Clone)]
 pub enum Detail {
     /// A crate directory of incremental data whose newest file is `days` old.
-    Stale { krate: String, days: u64, profile: String },
+    Stale {
+        krate: String,
+        days: u64,
+        profile: String,
+    },
     /// A session directory with a newer finalized session next to it.
     Superseded { krate: String, profile: String },
     /// A compiled unit of a package version that no worktree uses.
-    Obsolete { krate: String, version: String, profile: String },
+    Obsolete {
+        krate: String,
+        version: String,
+        profile: String,
+    },
     /// The build directory of a worktree that no longer exists.
     Leftover {
         source: PathBuf,
@@ -209,11 +221,17 @@ fn confirm(sweep: &Sweep) -> Result<bool, Error> {
     eprint!("Remove {}? [y/N] ", output::selection_summary(sweep));
     let _ = io::stderr().flush();
     let mut answer = String::new();
-    stdin.lock().read_line(&mut answer).map_err(|source| Error::Io {
-        context: "failed to read the answer".to_owned(),
-        source,
-    })?;
-    Ok(matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes"))
+    stdin
+        .lock()
+        .read_line(&mut answer)
+        .map_err(|source| Error::Io {
+            context: "failed to read the answer".to_owned(),
+            source,
+        })?;
+    Ok(matches!(
+        answer.trim().to_ascii_lowercase().as_str(),
+        "y" | "yes"
+    ))
 }
 
 /// A worktree that exists, with what Cargo said about it.
@@ -263,7 +281,9 @@ fn plan(dir: &Path, options: &Options) -> Result<Sweep, Error> {
                 path: path.clone(),
                 reason: reason.clone(),
             });
-            if !path.join("Cargo.toml").exists() && !layout::looks_like_build_dir(&path.join("target")) {
+            if !path.join("Cargo.toml").exists()
+                && !layout::looks_like_build_dir(&path.join("target"))
+            {
                 // A worktree without a manifest and without a build directory builds nothing.
                 continue;
             }
@@ -282,7 +302,11 @@ fn plan(dir: &Path, options: &Options) -> Result<Sweep, Error> {
         configured.push(dirs.target.clone());
         let target = dirs.target.canonicalize().ok();
         if let Ok(build) = dirs.build.canonicalize() {
-            let separate = target.iter().filter(|target| **target != build).cloned().collect();
+            let separate = target
+                .iter()
+                .filter(|target| **target != build)
+                .cloned()
+                .collect();
             scanned.push(Scanned {
                 path: build,
                 worktree: path.clone(),
@@ -302,7 +326,10 @@ fn plan(dir: &Path, options: &Options) -> Result<Sweep, Error> {
     scanned.sort_by_key(|dir| dir.path.components().count());
     let mut distinct: Vec<Scanned> = Vec::new();
     for dir in scanned {
-        match distinct.iter_mut().find(|kept| dir.path.starts_with(&kept.path)) {
+        match distinct
+            .iter_mut()
+            .find(|kept| dir.path.starts_with(&kept.path))
+        {
             Some(kept) => kept.targets.extend(dir.targets),
             None => distinct.push(dir),
         }
@@ -343,7 +370,11 @@ fn plan(dir: &Path, options: &Options) -> Result<Sweep, Error> {
             sweep.locked.push((orphan.path.clone(), busy.reason()));
             continue;
         }
-        let Some(root) = orphan.path.parent().and_then(|parent| parent.canonicalize().ok()) else {
+        let Some(root) = orphan
+            .path
+            .parent()
+            .and_then(|parent| parent.canonicalize().ok())
+        else {
             continue;
         };
         let recent = !older_than(&orphan.path, cutoff);
@@ -371,7 +402,8 @@ fn plan(dir: &Path, options: &Options) -> Result<Sweep, Error> {
         });
     }
     sweep.unreadable = walker.unreadable();
-    sweep.sharing_seen = walker.shared_repeats() > 0 || sweep.items.iter().any(|item| item.shares_blocks);
+    sweep.sharing_seen =
+        walker.shared_repeats() > 0 || sweep.items.iter().any(|item| item.shares_blocks);
     Ok(sweep)
 }
 
@@ -429,17 +461,25 @@ impl Graph {
             workspace: BTreeSet::new(),
             local: BTreeSet::new(),
             package_roots: BTreeSet::new(),
-            configured: configured.iter().map(|dir| lenient_canonical(dir)).collect(),
+            configured: configured
+                .iter()
+                .map(|dir| lenient_canonical(dir))
+                .collect(),
         };
         for packages in live.iter().filter_map(|entry| entry.packages.as_ref().ok()) {
             graph.live.extend(packages.live.iter().cloned());
             graph.names.extend(packages.names.iter().cloned());
             graph.workspace.extend(packages.workspace.iter().cloned());
             graph.local.extend(packages.local.iter().cloned());
-            graph.package_roots.insert(lenient_canonical(&packages.workspace_root));
             graph
                 .package_roots
-                .extend(packages.local_roots.iter().map(|dir| lenient_canonical(dir)));
+                .insert(lenient_canonical(&packages.workspace_root));
+            graph.package_roots.extend(
+                packages
+                    .local_roots
+                    .iter()
+                    .map(|dir| lenient_canonical(dir)),
+            );
         }
         graph
     }
@@ -585,7 +625,9 @@ fn plan_directory(
                 profile: profile.clone(),
             };
             let profile = profile_dir(&dir.path, profile);
-            sweep.items.push(item(Category::Obsolete, detail, paths, &profile));
+            sweep
+                .items
+                .push(item(Category::Obsolete, detail, paths, &profile));
         }
     }
 }
@@ -594,7 +636,10 @@ fn plan_directory(
 /// removal leaves a unit Cargo rebuilds, and dep-info files go last, so the unit keeps its
 /// version and a later sweep can finish the removal.
 fn removal_rank(path: &Path) -> u8 {
-    if path.components().any(|part| part.as_os_str() == ".fingerprint") {
+    if path
+        .components()
+        .any(|part| part.as_os_str() == ".fingerprint")
+    {
         0
     } else if path.extension().is_some_and(|ext| ext == "d") {
         2
@@ -623,8 +668,12 @@ fn ownership(
     for (profile, units) in profiles {
         for key in units.keys() {
             let name = key.name.replace('-', "_");
-            let known = graph.names.contains(&name) || graph.workspace.contains(&name) || graph.local.contains(&name);
-            let has_version = versions.get(profile).is_some_and(|found| found.contains_key(key));
+            let known = graph.names.contains(&name)
+                || graph.workspace.contains(&name)
+                || graph.local.contains(&name);
+            let has_version = versions
+                .get(profile)
+                .is_some_and(|found| found.contains_key(key));
             if !known && !has_version {
                 return Err(format!(
                     "it holds builds of `{}`, a package no Cargo.lock of the worktrees lists, so another project may use it",
@@ -633,7 +682,11 @@ fn ownership(
             }
         }
     }
-    let mut traced = !dir.targets.is_empty() || graph.package_roots.iter().any(|root| dir.path.starts_with(root));
+    let mut traced = !dir.targets.is_empty()
+        || graph
+            .package_roots
+            .iter()
+            .any(|root| dir.path.starts_with(root));
     let hints = std::iter::once(&dir.path)
         .chain(&dir.targets)
         .flat_map(|path| layout::source_hints(path));
@@ -667,13 +720,17 @@ fn ownership(
 /// Whether a source path belongs to a registry, a git checkout or the Rust toolchain.
 fn is_external(source: &Path) -> bool {
     source.components().any(|component| match component {
-        Component::Normal(part) => matches!(part.to_str(), Some("registry" | "checkouts" | "rustlib")),
+        Component::Normal(part) => {
+            matches!(part.to_str(), Some("registry" | "checkouts" | "rustlib"))
+        }
         _ => false,
     })
 }
 
 fn profile_dir(root: &Path, profile: &str) -> PathBuf {
-    profile.split('/').fold(root.to_path_buf(), |path, part| path.join(part))
+    profile
+        .split('/')
+        .fold(root.to_path_buf(), |path, part| path.join(part))
 }
 
 /// The profile directory relative to the build directory, with `/` between parts.
@@ -702,7 +759,10 @@ fn crate_name(dir: &Path) -> String {
 /// shares with data that stays, such as copy-on-write clones and hard links, are not counted
 /// for the item. Blocks shared with files outside the build directories are counted.
 fn measure(dirs: &[Scanned], items: &mut [Item], walker: &mut Walker) {
-    let planned: BTreeSet<PathBuf> = items.iter().flat_map(|item| item.paths.iter().cloned()).collect();
+    let planned: BTreeSet<PathBuf> = items
+        .iter()
+        .flat_map(|item| item.paths.iter().cloned())
+        .collect();
     for dir in dirs {
         measure_except(walker, &dir.path, &planned);
     }
@@ -738,7 +798,10 @@ fn execute(sweep: &mut Sweep) {
     for (index, item) in sweep.items.iter().enumerate() {
         if item.selected {
             let leftover = item.category == Category::Leftover;
-            groups.entry((leftover, item.profiles.clone())).or_default().push(index);
+            groups
+                .entry((leftover, item.profiles.clone()))
+                .or_default()
+                .push(index);
         }
     }
     for ((leftover, profiles), indices) in groups {
@@ -747,7 +810,9 @@ fn execute(sweep: &mut Sweep) {
         } else {
             profiles
                 .first()
-                .map_or(Err(lock::Busy::NoLockFile), |profile| lock::lock_profile(profile))
+                .map_or(Err(lock::Busy::NoLockFile), |profile| {
+                    lock::lock_profile(profile)
+                })
         };
         let _held = match held {
             Ok(held) => held,
@@ -787,15 +852,22 @@ fn remove_item(item: &Item) -> Result<(), String> {
             .parent()
             .and_then(|parent| parent.canonicalize().ok())
             .is_some_and(|parent| parent == item.root);
-        if !direct_child || !layout::looks_like_build_dir(path) || path.join("Cargo.toml").exists() {
-            return Err("kept, it no longer looks like a leftover Cargo build directory".to_owned());
+        if !direct_child || !layout::looks_like_build_dir(path) || path.join("Cargo.toml").exists()
+        {
+            return Err(
+                "kept, it no longer looks like a leftover Cargo build directory".to_owned(),
+            );
         }
     } else if !layout::looks_like_build_dir(&item.root) {
         return Err("kept, the build directory is no longer recognizable".to_owned());
     }
     for path in item.paths.iter().chain(&item.trailing) {
         if !remove::is_inside(path, &item.root) {
-            return Err(format!("kept, {} lies outside {}", path.display(), item.root.display()));
+            return Err(format!(
+                "kept, {} lies outside {}",
+                path.display(),
+                item.root.display()
+            ));
         }
     }
     let _sessions = lock::lock_all(&item.session_locks)
@@ -816,7 +888,11 @@ fn remove_item(item: &Item) -> Result<(), String> {
     if item.category == Category::Obsolete {
         // A layout v2 unit lives in `build/<package>/<hash>`, an emptied package directory goes too.
         for parent in item.paths.iter().filter_map(|path| path.parent()) {
-            if parent.parent().and_then(Path::file_name).is_some_and(|name| name == "build") {
+            if parent
+                .parent()
+                .and_then(Path::file_name)
+                .is_some_and(|name| name == "build")
+            {
                 let _ = fs::remove_dir(parent);
             }
         }
@@ -833,7 +909,12 @@ fn remove_unit_path(path: &Path) -> Result<(), (PathBuf, io::Error)> {
         remove::remove_tree(&path.join("fingerprint"))?;
         let entries = |dir: &Path| -> Vec<PathBuf> {
             let mut found: Vec<PathBuf> = fs::read_dir(dir)
-                .map(|entries| entries.filter_map(Result::ok).map(|entry| entry.path()).collect())
+                .map(|entries| {
+                    entries
+                        .filter_map(Result::ok)
+                        .map(|entry| entry.path())
+                        .collect()
+                })
                 .unwrap_or_default();
             found.sort();
             found

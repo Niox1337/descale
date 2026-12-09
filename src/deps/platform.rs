@@ -70,7 +70,10 @@ pub fn choose(dir: &Path, option: Option<&str>) -> Result<Platform, Error> {
             more: Vec::new(),
         });
     }
-    if let Some(triple) = env::var("CARGO_BUILD_TARGET").ok().filter(|triple| !triple.is_empty()) {
+    if let Some(triple) = env::var("CARGO_BUILD_TARGET")
+        .ok()
+        .filter(|triple| !triple.is_empty())
+    {
         return Ok(Platform {
             triple: Some(triple),
             origin: Origin::Environment,
@@ -99,7 +102,12 @@ fn configured_target(dir: &Path) -> Option<(Vec<String>, PathBuf)> {
         .or_else(|| crate::report::home_directory().map(|home| home.join(".cargo")));
     let mut candidates: Vec<PathBuf> = dir
         .ancestors()
-        .flat_map(|ancestor| [ancestor.join(".cargo/config.toml"), ancestor.join(".cargo/config")])
+        .flat_map(|ancestor| {
+            [
+                ancestor.join(".cargo/config.toml"),
+                ancestor.join(".cargo/config"),
+            ]
+        })
         .collect();
     if let Some(home) = cargo_home {
         candidates.extend([home.join("config.toml"), home.join("config")]);
@@ -123,7 +131,8 @@ fn build_target(text: &str) -> Option<Vec<String>> {
             .filter_map(|entry| entry.as_str().map(str::to_owned))
             .collect(),
     };
-    Some(triples).filter(|triples| !triples.is_empty() && triples.iter().all(|triple| !triple.is_empty()))
+    Some(triples)
+        .filter(|triples| !triples.is_empty() && triples.iter().all(|triple| !triple.is_empty()))
 }
 
 #[cfg(test)]
@@ -136,18 +145,39 @@ mod tests {
 
     #[test]
     fn reads_build_target_in_its_common_spellings() {
-        assert_eq!(first("[build]\ntarget = \"x86_64-pc-windows-gnu\"\n").as_deref(), Some("x86_64-pc-windows-gnu"));
         assert_eq!(
-            build_target("# comment\n[alias]\nb = \"build\"\n[build]\njobs = 4\ntarget = [\n  \"wasm32-unknown-unknown\",\n  \"x86_64-unknown-linux-gnu\",\n]\n"),
-            Some(vec!["wasm32-unknown-unknown".to_owned(), "x86_64-unknown-linux-gnu".to_owned()])
+            first("[build]\ntarget = \"x86_64-pc-windows-gnu\"\n").as_deref(),
+            Some("x86_64-pc-windows-gnu")
         );
-        assert_eq!(first("build.target = 'aarch64-apple-darwin'\n").as_deref(), Some("aarch64-apple-darwin"));
-        assert_eq!(first("build = { target = \"thumbv7em-none-eabihf\" }\n").as_deref(), Some("thumbv7em-none-eabihf"));
         assert_eq!(
-            first("build = { target-dir = \"target\", target = \"x86_64-unknown-linux-gnu\" }\n").as_deref(),
+            build_target(
+                "# comment\n[alias]\nb = \"build\"\n[build]\njobs = 4\ntarget = [\n  \"wasm32-unknown-unknown\",\n  \"x86_64-unknown-linux-gnu\",\n]\n"
+            ),
+            Some(vec![
+                "wasm32-unknown-unknown".to_owned(),
+                "x86_64-unknown-linux-gnu".to_owned()
+            ])
+        );
+        assert_eq!(
+            first("build.target = 'aarch64-apple-darwin'\n").as_deref(),
+            Some("aarch64-apple-darwin")
+        );
+        assert_eq!(
+            first("build = { target = \"thumbv7em-none-eabihf\" }\n").as_deref(),
+            Some("thumbv7em-none-eabihf")
+        );
+        assert_eq!(
+            first("build = { target-dir = \"target\", target = \"x86_64-unknown-linux-gnu\" }\n")
+                .as_deref(),
             Some("x86_64-unknown-linux-gnu")
         );
-        assert_eq!(build_target("[target.x86_64-pc-windows-msvc]\nlinker = \"lld\"\n"), None);
-        assert_eq!(build_target("[build]\nrustflags = [\"--cfg\", \"x\"]\n"), None);
+        assert_eq!(
+            build_target("[target.x86_64-pc-windows-msvc]\nlinker = \"lld\"\n"),
+            None
+        );
+        assert_eq!(
+            build_target("[build]\nrustflags = [\"--cfg\", \"x\"]\n"),
+            None
+        );
     }
 }

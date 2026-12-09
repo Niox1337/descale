@@ -51,6 +51,10 @@ pub struct Analysis {
     pub crates: Vec<DuplicatedCrate>,
 }
 
+/// Copies of one unit keyed by normalized name and hash, with the display name and the worktrees
+/// that hold a copy together with its size.
+type Copies<'a> = BTreeMap<(String, &'a str), (&'a str, Vec<(usize, u64)>)>;
+
 /// Finds dependency builds that exist in several worktrees.
 ///
 /// A unit counts as duplicated when two worktrees hold the same crate and hash.
@@ -74,7 +78,7 @@ pub fn analyze(measured: &[Measured]) -> Analysis {
     analysis.incremental = analysis.rows.iter().map(|row| row.incremental).sum();
 
     let workspace: BTreeSet<&String> = measured.iter().flat_map(|m| &m.packages).collect();
-    let mut copies: BTreeMap<(String, &str), (&str, Vec<(usize, u64)>)> = BTreeMap::new();
+    let mut copies: Copies<'_> = BTreeMap::new();
     for (index, m) in measured.iter().enumerate() {
         for (key, bytes) in &m.usage.units {
             let name = key.name.replace('-', "_");
@@ -110,7 +114,10 @@ pub fn analyze(measured: &[Measured]) -> Analysis {
             }
         }
     }
-    analysis.crates = crates.into_values().filter(|krate| krate.wasted > 0).collect();
+    analysis.crates = crates
+        .into_values()
+        .filter(|krate| krate.wasted > 0)
+        .collect();
     analysis
         .crates
         .sort_by(|a, b| b.wasted.cmp(&a.wasted).then_with(|| a.name.cmp(&b.name)));

@@ -11,9 +11,12 @@ fn write(path: &Path, text: &str) {
 }
 
 fn library(dir: &Path, name: &str, version: &str, dependency: Option<&str>) {
-    let mut manifest = format!("[package]\nname = \"{name}\"\nversion = \"{version}\"\nedition = \"2021\"\n");
+    let mut manifest =
+        format!("[package]\nname = \"{name}\"\nversion = \"{version}\"\nedition = \"2021\"\n");
     if let Some(path) = dependency {
-        manifest.push_str(&format!("\n[dependencies]\nshared = {{ path = \"{path}\" }}\n"));
+        manifest.push_str(&format!(
+            "\n[dependencies]\nshared = {{ path = \"{path}\" }}\n"
+        ));
     }
     write(&dir.join("Cargo.toml"), &manifest);
     write(&dir.join("src/lib.rs"), "pub fn value() -> u32 { 1 }\n");
@@ -40,25 +43,44 @@ fn reports_a_crate_that_two_members_use_in_different_versions() {
     run("cargo", &workspace, &["build", "-q", "--offline"]);
     let lock = fs::read(workspace.join("Cargo.lock")).unwrap();
 
-    let output = run(env!("CARGO_BIN_EXE_descale"), &workspace, &["deps", "--json"]);
+    let output = run(
+        env!("CARGO_BIN_EXE_descale"),
+        &workspace,
+        &["deps", "--json"],
+    );
     let document: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(document["command"], "deps");
     let duplicates = document["duplicates"].as_array().unwrap();
     assert_eq!(duplicates.len(), 1, "{document:#}");
     assert_eq!(duplicates[0]["name"], "shared");
     let versions = duplicates[0]["versions"].as_array().unwrap();
-    let listed: Vec<&str> = versions.iter().map(|v| v["version"].as_str().unwrap()).collect();
+    let listed: Vec<&str> = versions
+        .iter()
+        .map(|v| v["version"].as_str().unwrap())
+        .collect();
     assert_eq!(listed, ["1.0.0", "2.0.0"]);
     for version in versions {
-        assert!(version["bytes"].as_u64().unwrap() > 0, "unmeasured version: {version:#}");
+        assert!(
+            version["bytes"].as_u64().unwrap() > 0,
+            "unmeasured version: {version:#}"
+        );
     }
     assert_eq!(versions[0]["fix"], "workspace");
     assert_eq!(versions[0]["path_dependency_of"][0]["name"], "a");
-    assert_eq!(versions[0]["raise_requirement_in"].as_array().unwrap().len(), 0);
+    assert_eq!(
+        versions[0]["raise_requirement_in"]
+            .as_array()
+            .unwrap()
+            .len(),
+        0
+    );
     assert_eq!(duplicates[0]["unmatched_bytes"], 0);
     let script = &document["proc_macros_and_build_scripts"][0];
     assert_eq!(script["version"], "1.0.0", "{document:#}");
-    assert!(script["bytes"].as_u64().unwrap() > 200_000, "build script run unmeasured: {script:#}");
+    assert!(
+        script["bytes"].as_u64().unwrap() > 200_000,
+        "build script run unmeasured: {script:#}"
+    );
 
     let strict = command(env!("CARGO_BIN_EXE_descale"), &workspace)
         .args(["deps", "--strict"])
@@ -66,7 +88,10 @@ fn reports_a_crate_that_two_members_use_in_different_versions() {
         .unwrap();
     assert_eq!(strict.status.code(), Some(2));
     let text = String::from_utf8(strict.stdout).unwrap();
-    assert!(text.starts_with("1 crate compiled in several versions"), "{text}");
+    assert!(
+        text.starts_with("1 crate compiled in several versions"),
+        "{text}"
+    );
     assert!(text.contains("a -> shared 1.0.0"), "{text}");
     assert!(text.contains("path dependency of a"), "{text}");
     let profile = command(env!("CARGO_BIN_EXE_descale"), &workspace)
@@ -75,7 +100,10 @@ fn reports_a_crate_that_two_members_use_in_different_versions() {
         .unwrap();
     assert_eq!(profile.status.code(), Some(1));
     let stderr = String::from_utf8(profile.stderr).unwrap();
-    assert!(stderr.contains("`relase`") && stderr.contains("debug"), "{stderr}");
+    assert!(
+        stderr.contains("`relase`") && stderr.contains("debug"),
+        "{stderr}"
+    );
     let target = command(env!("CARGO_BIN_EXE_descale"), &workspace)
         .args(["deps", "--target", "x86_64-unknown-linux-gnux"])
         .output()

@@ -7,7 +7,8 @@ use std::path::{Path, PathBuf};
 /// Lock files Cargo holds in a profile directory while it builds. Layout v2 splits the lock
 /// between the build directory (`.cargo-build-lock`) and the target directory
 /// (`.cargo-artifact-lock`), the legacy layout uses `.cargo-lock`.
-pub const CARGO_LOCK_FILES: [&str; 3] = [".cargo-lock", ".cargo-build-lock", ".cargo-artifact-lock"];
+pub const CARGO_LOCK_FILES: [&str; 3] =
+    [".cargo-lock", ".cargo-build-lock", ".cargo-artifact-lock"];
 
 /// Locks held by this process. Dropping the value releases them.
 #[derive(Debug, Default)]
@@ -138,7 +139,11 @@ fn try_lock(path: &Path, _mode: Mode) -> io::Result<Lock> {
 
     /// `ERROR_SHARING_VIOLATION`, returned while another process has the file open.
     const SHARING_VIOLATION: i32 = 32;
-    match std::fs::OpenOptions::new().read(true).share_mode(0).open(path) {
+    match std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(path)
+    {
         Ok(_) => Ok(Lock::Free),
         Err(err) if err.raw_os_error() == Some(SHARING_VIOLATION) => Ok(Lock::Busy),
         Err(err) => Err(err),
@@ -167,7 +172,10 @@ mod tests {
         let status = unsafe { libc::flock(other.as_raw_fd(), libc::LOCK_SH | libc::LOCK_NB) };
         assert_eq!(status, 0);
 
-        assert_eq!(lock_profile(dir.path()).unwrap_err(), Busy::InUse(lock.clone()));
+        assert_eq!(
+            lock_profile(dir.path()).unwrap_err(),
+            Busy::InUse(lock.clone())
+        );
         drop(other);
         let held = lock_profile(dir.path()).unwrap();
         assert_eq!(lock_profile(dir.path()).unwrap_err(), Busy::InUse(lock));

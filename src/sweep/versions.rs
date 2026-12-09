@@ -56,7 +56,11 @@ pub fn read_unit(hash: &str, paths: &[PathBuf]) -> UnitFacts {
             // Layout v2 keeps a unit in `build/<package>/<hash>`.
             read_fingerprints(&path.join("fingerprint"), &mut facts);
             if !path.join("run").exists() {
-                dep_infos.extend(files(&path.join("out")).into_iter().filter(|file| is_dep_info(file)));
+                dep_infos.extend(
+                    files(&path.join("out"))
+                        .into_iter()
+                        .filter(|file| is_dep_info(file)),
+                );
             }
         } else {
             dep_infos.extend(
@@ -103,7 +107,9 @@ fn read_fingerprints(dir: &Path, facts: &mut UnitFacts) {
             if stem.starts_with(RUN_FINGERPRINT_PREFIX) {
                 facts.runs_build_script = true;
                 if let Ok(text) = fs::read(&file) {
-                    facts.build_script_deps.extend(build_script_dependencies(&text));
+                    facts
+                        .build_script_deps
+                        .extend(build_script_dependencies(&text));
                 }
             }
         } else if dir.join(format!("{name}.json")).is_file() {
@@ -140,7 +146,11 @@ fn build_script_dependencies(json: &[u8]) -> Vec<String> {
 
 /// Cargo writes a fingerprint hash as the hexadecimal digits of its little endian bytes.
 fn fingerprint_hex(value: u64) -> String {
-    value.to_le_bytes().iter().map(|byte| format!("{byte:02x}")).collect()
+    value
+        .to_le_bytes()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 /// The version of package `name` that the sources come from, when every registry source
@@ -197,7 +207,9 @@ fn is_semver(text: &str) -> bool {
     };
     let numbers: Vec<&str> = core.split('.').collect();
     let number = |part: &&str| {
-        !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()) && (*part == "0" || !part.starts_with('0'))
+        !part.is_empty()
+            && part.bytes().all(|b| b.is_ascii_digit())
+            && (*part == "0" || !part.starts_with('0'))
     };
     let identifiers = |text: &str| {
         text.split('.').all(|part| {
@@ -212,7 +224,9 @@ fn is_semver(text: &str) -> bool {
 
 /// Versions of the units of one profile. A unit that runs a build script takes the version
 /// of the unit that compiled the build script, found through its fingerprint.
-pub fn profile_versions<K: Ord + Clone>(units: &BTreeMap<K, (String, UnitFacts)>) -> BTreeMap<K, String> {
+pub fn profile_versions<K: Ord + Clone>(
+    units: &BTreeMap<K, (String, UnitFacts)>,
+) -> BTreeMap<K, String> {
     let mut versions: BTreeMap<K, String> = BTreeMap::new();
     let mut by_fingerprint: BTreeMap<&str, Vec<&K>> = BTreeMap::new();
     for (key, (name, facts)) in units {
@@ -231,7 +245,11 @@ pub fn profile_versions<K: Ord + Clone>(units: &BTreeMap<K, (String, UnitFacts)>
         }
         let mut found = BTreeSet::new();
         for fingerprint in &facts.build_script_deps {
-            for other in by_fingerprint.get(fingerprint.as_str()).into_iter().flatten() {
+            for other in by_fingerprint
+                .get(fingerprint.as_str())
+                .into_iter()
+                .flatten()
+            {
                 let same_package = units.get(*other).is_some_and(|(other_name, _)| {
                     other_name.replace('-', "_") == name.replace('-', "_")
                 });
@@ -253,7 +271,9 @@ mod tests {
     use std::fs;
     use std::path::{Path, PathBuf};
 
-    use super::{UnitFacts, build_script_dependencies, profile_versions, read_unit, registry_version};
+    use super::{
+        UnitFacts, build_script_dependencies, profile_versions, read_unit, registry_version,
+    };
 
     const REGISTRY: &str = "/home/u/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f";
 
@@ -268,25 +288,46 @@ mod tests {
             source("proc-macro2-1.0.86/src/parse.rs"),
             PathBuf::from("/w/target/debug/build/proc-macro2/0123456789abcdef/out/generated.rs"),
         ];
-        assert_eq!(registry_version("proc-macro2", &sources).as_deref(), Some("1.0.86"));
-        assert_eq!(registry_version("proc_macro2", &sources).as_deref(), Some("1.0.86"));
+        assert_eq!(
+            registry_version("proc-macro2", &sources).as_deref(),
+            Some("1.0.86")
+        );
+        assert_eq!(
+            registry_version("proc_macro2", &sources).as_deref(),
+            Some("1.0.86")
+        );
         let prerelease = [source("windows-sys-0.60.0-rc.1/src/lib.rs")];
-        assert_eq!(registry_version("windows-sys", &prerelease).as_deref(), Some("0.60.0-rc.1"));
+        assert_eq!(
+            registry_version("windows-sys", &prerelease).as_deref(),
+            Some("0.60.0-rc.1")
+        );
     }
 
     #[test]
     fn refuses_unclear_or_foreign_sources() {
-        assert_eq!(registry_version("app", &[PathBuf::from("/w/app/src/lib.rs")]), None);
+        assert_eq!(
+            registry_version("app", &[PathBuf::from("/w/app/src/lib.rs")]),
+            None
+        );
         assert_eq!(registry_version("serde", &[]), None);
-        let other_package = [source("serde-1.0.1/src/lib.rs"), source("itoa-1.0.0/src/lib.rs")];
+        let other_package = [
+            source("serde-1.0.1/src/lib.rs"),
+            source("itoa-1.0.0/src/lib.rs"),
+        ];
         assert_eq!(registry_version("serde", &other_package), None);
-        let two_versions = [source("serde-1.0.1/src/lib.rs"), source("serde-1.0.2/src/lib.rs")];
+        let two_versions = [
+            source("serde-1.0.1/src/lib.rs"),
+            source("serde-1.0.2/src/lib.rs"),
+        ];
         assert_eq!(registry_version("serde", &two_versions), None);
         let longer_name = [source("serde_json-1.0.1/src/lib.rs")];
         assert_eq!(registry_version("serde", &longer_name), None);
         let numbered_name = [source("foo-2-1.0.0/src/lib.rs")];
         assert_eq!(registry_version("foo", &numbered_name), None);
-        assert_eq!(registry_version("foo-2", &numbered_name).as_deref(), Some("1.0.0"));
+        assert_eq!(
+            registry_version("foo-2", &numbered_name).as_deref(),
+            Some("1.0.0")
+        );
         let build_metadata = [source("wasi-0.11.0+wasi-snapshot-preview1/src/lib.rs")];
         assert_eq!(
             registry_version("wasi", &build_metadata).as_deref(),
@@ -294,7 +335,9 @@ mod tests {
         );
         let truncated = [source("serde-1.0.1")];
         assert_eq!(registry_version("serde", &truncated), None);
-        let git = [PathBuf::from("/home/u/.cargo/git/checkouts/serde-abc/1234567/src/lib.rs")];
+        let git = [PathBuf::from(
+            "/home/u/.cargo/git/checkouts/serde-abc/1234567/src/lib.rs",
+        )];
         assert_eq!(registry_version("serde", &git), None);
     }
 
@@ -318,17 +361,53 @@ mod tests {
         let script_d = format!("x: {}\n", source("serde-1.0.200/build.rs").display());
         let run_json = r#"{"deps":[[1,"build_script_build",false,427661470071969168]]}"#;
 
-        write(root, "v2/build/serde/aaaaaaaaaaaaaaaa/out/build_script_build.d", &script_d);
-        write(root, "v2/build/serde/aaaaaaaaaaaaaaaa/fingerprint/build-script-build-script-build", "90d5c257d75bef05");
-        write(root, "v2/build/serde/aaaaaaaaaaaaaaaa/fingerprint/build-script-build-script-build.json", "{}");
-        write(root, "v2/build/serde/bbbbbbbbbbbbbbbb/fingerprint/run-build-script-build-script-build.json", run_json);
+        write(
+            root,
+            "v2/build/serde/aaaaaaaaaaaaaaaa/out/build_script_build.d",
+            &script_d,
+        );
+        write(
+            root,
+            "v2/build/serde/aaaaaaaaaaaaaaaa/fingerprint/build-script-build-script-build",
+            "90d5c257d75bef05",
+        );
+        write(
+            root,
+            "v2/build/serde/aaaaaaaaaaaaaaaa/fingerprint/build-script-build-script-build.json",
+            "{}",
+        );
+        write(
+            root,
+            "v2/build/serde/bbbbbbbbbbbbbbbb/fingerprint/run-build-script-build-script-build.json",
+            run_json,
+        );
         write(root, "v2/build/serde/bbbbbbbbbbbbbbbb/run/output", "");
-        write(root, "v2/build/serde/bbbbbbbbbbbbbbbb/out/unrelated.d", &format!("x: {}\n", source("serde-9.9.9/a.rs").display()));
+        write(
+            root,
+            "v2/build/serde/bbbbbbbbbbbbbbbb/out/unrelated.d",
+            &format!("x: {}\n", source("serde-9.9.9/a.rs").display()),
+        );
 
-        write(root, "old/build/serde-cccccccccccccccc/build_script_build-cccccccccccccccc.d", &script_d);
-        write(root, "old/.fingerprint/serde-cccccccccccccccc/build-script-build-script-build", "90d5c257d75bef05");
-        write(root, "old/.fingerprint/serde-cccccccccccccccc/build-script-build-script-build.json", "{}");
-        write(root, "old/.fingerprint/serde-dddddddddddddddd/run-build-script-build-script-build.json", run_json);
+        write(
+            root,
+            "old/build/serde-cccccccccccccccc/build_script_build-cccccccccccccccc.d",
+            &script_d,
+        );
+        write(
+            root,
+            "old/.fingerprint/serde-cccccccccccccccc/build-script-build-script-build",
+            "90d5c257d75bef05",
+        );
+        write(
+            root,
+            "old/.fingerprint/serde-cccccccccccccccc/build-script-build-script-build.json",
+            "{}",
+        );
+        write(
+            root,
+            "old/.fingerprint/serde-dddddddddddddddd/run-build-script-build-script-build.json",
+            run_json,
+        );
         write(root, "old/build/serde-dddddddddddddddd/output", "");
 
         let unit = |hash: &str, paths: &[&str]| {
@@ -336,23 +415,47 @@ mod tests {
             ("serde".to_owned(), read_unit(hash, &paths))
         };
         let mut units: BTreeMap<&str, (String, UnitFacts)> = BTreeMap::new();
-        units.insert("v2-script", unit("aaaaaaaaaaaaaaaa", &["v2/build/serde/aaaaaaaaaaaaaaaa"]));
-        units.insert("v2-run", unit("bbbbbbbbbbbbbbbb", &["v2/build/serde/bbbbbbbbbbbbbbbb"]));
+        units.insert(
+            "v2-script",
+            unit("aaaaaaaaaaaaaaaa", &["v2/build/serde/aaaaaaaaaaaaaaaa"]),
+        );
+        units.insert(
+            "v2-run",
+            unit("bbbbbbbbbbbbbbbb", &["v2/build/serde/bbbbbbbbbbbbbbbb"]),
+        );
         let versions = profile_versions(&units);
-        assert_eq!(versions.get("v2-script").map(String::as_str), Some("1.0.200"));
+        assert_eq!(
+            versions.get("v2-script").map(String::as_str),
+            Some("1.0.200")
+        );
         assert_eq!(versions.get("v2-run").map(String::as_str), Some("1.0.200"));
 
         let mut units: BTreeMap<&str, (String, UnitFacts)> = BTreeMap::new();
         units.insert(
             "old-script",
-            unit("cccccccccccccccc", &["old/.fingerprint/serde-cccccccccccccccc", "old/build/serde-cccccccccccccccc"]),
+            unit(
+                "cccccccccccccccc",
+                &[
+                    "old/.fingerprint/serde-cccccccccccccccc",
+                    "old/build/serde-cccccccccccccccc",
+                ],
+            ),
         );
         units.insert(
             "old-run",
-            unit("dddddddddddddddd", &["old/.fingerprint/serde-dddddddddddddddd", "old/build/serde-dddddddddddddddd"]),
+            unit(
+                "dddddddddddddddd",
+                &[
+                    "old/.fingerprint/serde-dddddddddddddddd",
+                    "old/build/serde-dddddddddddddddd",
+                ],
+            ),
         );
         let versions = profile_versions(&units);
-        assert_eq!(versions.get("old-script").map(String::as_str), Some("1.0.200"));
+        assert_eq!(
+            versions.get("old-script").map(String::as_str),
+            Some("1.0.200")
+        );
         assert_eq!(versions.get("old-run").map(String::as_str), Some("1.0.200"));
 
         units.remove("old-script");

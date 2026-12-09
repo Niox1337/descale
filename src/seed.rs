@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 
 use crate::cargo_dirs::{self, BuildDirs};
 use crate::clone::{self, Stats};
-use crate::disk::Walker;
 use crate::context::{Context, Outcome};
+use crate::disk::Walker;
 use crate::error::Error;
 use crate::layout;
 use crate::render;
@@ -64,13 +64,14 @@ pub fn run(ctx: &Context, source: &Path, dry_run: bool) -> Result<Outcome, Error
         return Err(Error::Seed("the source is the worktree to seed".to_owned()));
     }
 
-    let mut source_dirs = cargo_dirs::resolve(&source.path).map_err(|err| context(&source.path, err))?;
+    let mut source_dirs =
+        cargo_dirs::resolve(&source.path).map_err(|err| context(&source.path, err))?;
     let mut destination_dirs =
         cargo_dirs::resolve(&destination.path).map_err(|err| context(&destination.path, err))?;
     source_dirs.packages =
         cargo_dirs::local_packages(&source.path).map_err(|err| context(&source.path, err))?;
-    destination_dirs.packages =
-        cargo_dirs::local_packages(&destination.path).map_err(|err| context(&destination.path, err))?;
+    destination_dirs.packages = cargo_dirs::local_packages(&destination.path)
+        .map_err(|err| context(&destination.path, err))?;
     let mut summary = Summary {
         source: source.path.clone(),
         destination: destination.path.clone(),
@@ -112,7 +113,8 @@ fn lock_builds(source: &BuildDirs, destination: &BuildDirs) -> Result<(Held, Hel
         ))
     };
     let source_profiles = layout::profile_roots(&source.build);
-    let held_source = lock::lock_existing_shared(&source_profiles).map_err(|err| busy("source", err))?;
+    let held_source =
+        lock::lock_existing_shared(&source_profiles).map_err(|err| busy("source", err))?;
 
     let mut destination_profiles = Vec::new();
     for profile in &source_profiles {
@@ -158,9 +160,9 @@ fn enclosing_worktree<'a>(worktrees: &'a [Worktree], dir: &Path) -> Result<&'a W
 
 /// The worktree that lives at `path`.
 fn matching_worktree<'a>(worktrees: &'a [Worktree], path: &Path) -> Result<&'a Worktree, Error> {
-    let wanted = path.canonicalize().map_err(|err| {
-        Error::Seed(format!("cannot read {}: {err}", path.display()))
-    })?;
+    let wanted = path
+        .canonicalize()
+        .map_err(|err| Error::Seed(format!("cannot read {}: {err}", path.display())))?;
     worktrees
         .iter()
         .find(|worktree| canonical(&worktree.path) == wanted)
@@ -173,7 +175,11 @@ fn matching_worktree<'a>(worktrees: &'a [Worktree], path: &Path) -> Result<&'a W
 }
 
 /// Decides which paths of the source build directory to clone.
-fn plan(source: &BuildDirs, destination: &BuildDirs, summary: &mut Summary) -> Result<Vec<Action>, Error> {
+fn plan(
+    source: &BuildDirs,
+    destination: &BuildDirs,
+    summary: &mut Summary,
+) -> Result<Vec<Action>, Error> {
     if canonical(&source.build) == canonical(&destination.build) {
         return Err(Error::Seed(
             "both worktrees already use the same build directory".to_owned(),
@@ -185,7 +191,11 @@ fn plan(source: &BuildDirs, destination: &BuildDirs, summary: &mut Summary) -> R
             source.build.display()
         )));
     }
-    let packages: BTreeSet<&String> = source.packages.iter().chain(&destination.packages).collect();
+    let packages: BTreeSet<&String> = source
+        .packages
+        .iter()
+        .chain(&destination.packages)
+        .collect();
     let needles = path_needles(&source.build);
     let classification = layout::classify(&source.build, &mut Walker::new());
     let mut actions = Vec::new();
@@ -212,15 +222,25 @@ fn plan(source: &BuildDirs, destination: &BuildDirs, summary: &mut Summary) -> R
         let unit = summary.units;
         summary.units += 1;
         summary.planned_bytes += paths.iter().map(|path| clone::tree_len(path)).sum::<u64>();
-        actions.extend(paths.into_iter().zip(targets).map(|(source, destination)| Action {
-            source,
-            destination,
-            unit,
-            name: key.name.clone(),
-        }));
+        actions.extend(
+            paths
+                .into_iter()
+                .zip(targets)
+                .map(|(source, destination)| Action {
+                    source,
+                    destination,
+                    unit,
+                    name: key.name.clone(),
+                }),
+        );
     }
     // Fingerprints go last so a unit only looks complete once its outputs exist.
-    actions.sort_by_key(|action| action.destination.components().any(|part| part.as_os_str() == ".fingerprint"));
+    actions.sort_by_key(|action| {
+        action
+            .destination
+            .components()
+            .any(|part| part.as_os_str() == ".fingerprint")
+    });
     Ok(actions)
 }
 
@@ -256,7 +276,8 @@ const NEEDLE_FILE_COUNT: usize = 5_000;
 const NEEDLE_BYTE_BUDGET: u64 = 64 * 1024 * 1024;
 
 /// Extensions of compiled artifacts, which cannot be relocated by editing and are not searched.
-const ARTIFACT_EXTENSIONS: [&str; 9] = ["rlib", "rmeta", "o", "a", "so", "dylib", "dll", "lib", "d"];
+const ARTIFACT_EXTENSIONS: [&str; 9] =
+    ["rlib", "rmeta", "o", "a", "so", "dylib", "dll", "lib", "d"];
 
 /// Whether a file that a unit wrote into its `out` directory contains the path of the source
 /// build directory. Such files, for example CMake caches, break when they are moved.
@@ -271,7 +292,9 @@ fn refers_to_source(paths: &[PathBuf], needles: &[Vec<u8>]) -> bool {
         .map(|path| path.join("out"))
         .filter(|out| out.is_dir())
         .any(|out| mentions_path(&out, needles, &mut files, &mut bytes))
-        || paths.iter().any(|path| bakes_path_into_build(path, needles))
+        || paths
+            .iter()
+            .any(|path| bakes_path_into_build(path, needles))
 }
 
 /// Whether the recorded output of a build script sets an environment variable of the compiled
@@ -283,12 +306,15 @@ fn bakes_path_into_build(unit: &Path, needles: &[Vec<u8>]) -> bool {
         .filter_map(|file| std::fs::read(file).ok())
         .any(|content| {
             content.split(|byte| *byte == b'\n').any(|line| {
-                let line = line.strip_prefix(b"cargo:").map(|rest| rest.strip_prefix(b":").unwrap_or(rest));
+                let line = line
+                    .strip_prefix(b"cargo:")
+                    .map(|rest| rest.strip_prefix(b":").unwrap_or(rest));
                 line.is_some_and(|line| {
                     line.starts_with(b"rustc-env=")
-                        && needles
-                            .iter()
-                            .any(|needle| line.windows(needle.len()).any(|window| window == needle.as_slice()))
+                        && needles.iter().any(|needle| {
+                            line.windows(needle.len())
+                                .any(|window| window == needle.as_slice())
+                        })
                 })
             })
         })
@@ -330,10 +356,11 @@ fn mentions_path(dir: &Path, needles: &[Vec<u8>], files: &mut usize, bytes: &mut
         let Ok(content) = std::fs::read(&path) else {
             continue;
         };
-        if needles
-            .iter()
-            .any(|needle| content.windows(needle.len()).any(|window| window == needle.as_slice()))
-        {
+        if needles.iter().any(|needle| {
+            content
+                .windows(needle.len())
+                .any(|window| window == needle.as_slice())
+        }) {
             return true;
         }
     }
@@ -405,7 +432,11 @@ fn remove_partials(dir: &Path, depth: usize) {
     };
     for entry in entries.filter_map(Result::ok) {
         let path = entry.path();
-        if entry.file_name().to_string_lossy().ends_with(PARTIAL_SUFFIX) {
+        if entry
+            .file_name()
+            .to_string_lossy()
+            .ends_with(PARTIAL_SUFFIX)
+        {
             remove_any(&path);
         } else if depth < 5 && entry.file_type().is_ok_and(|kind| kind.is_dir()) {
             remove_partials(&path, depth + 1);
@@ -413,7 +444,11 @@ fn remove_partials(dir: &Path, depth: usize) {
     }
 }
 
-fn clone_into_place(action: &Action, partial: &Path, stats: &mut clone::Stats) -> std::io::Result<()> {
+fn clone_into_place(
+    action: &Action,
+    partial: &Path,
+    stats: &mut clone::Stats,
+) -> std::io::Result<()> {
     if let Some(parent) = action.destination.parent() {
         std::fs::create_dir_all(parent)?;
     }
@@ -452,7 +487,10 @@ mod tests {
         BuildDirs {
             target: root.to_path_buf(),
             build: root.to_path_buf(),
-            packages: packages.iter().map(|name| (*name).to_owned()).collect::<BTreeSet<_>>(),
+            packages: packages
+                .iter()
+                .map(|name| (*name).to_owned())
+                .collect::<BTreeSet<_>>(),
         }
     }
 
@@ -461,27 +499,72 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let source = temp.path().join("source");
         let destination = temp.path().join("destination");
-        write(&source, &format!("debug/build/serde/{HASH}/out/libserde.rlib"), 4_000);
-        write(&source, &format!("debug/build/my-app/{HASH}/out/libmy_app.rlib"), 4_000);
-        write(&source, &format!("debug/.fingerprint/syn-{HASH}/lib-syn"), 100);
+        write(
+            &source,
+            &format!("debug/build/serde/{HASH}/out/libserde.rlib"),
+            4_000,
+        );
+        write(
+            &source,
+            &format!("debug/build/my-app/{HASH}/out/libmy_app.rlib"),
+            4_000,
+        );
+        write(
+            &source,
+            &format!("debug/.fingerprint/syn-{HASH}/lib-syn"),
+            100,
+        );
         write(&source, &format!("debug/deps/libsyn-{HASH}.rlib"), 3_000);
-        write(&source, &format!("debug/deps/libmy_app-{OTHER_HASH}.rlib"), 3_000);
-        write(&source, &format!("debug/.fingerprint/my-app-{OTHER_HASH}/lib-my_app"), 100);
+        write(
+            &source,
+            &format!("debug/deps/libmy_app-{OTHER_HASH}.rlib"),
+            3_000,
+        );
+        write(
+            &source,
+            &format!("debug/.fingerprint/my-app-{OTHER_HASH}/lib-my_app"),
+            100,
+        );
         write(&source, "debug/my-app", 5_000);
         write(&source, "debug/incremental/my_app-1/data", 9_000);
 
         let mut summary = Summary::default();
-        let actions = plan(&dirs(&source, &["my_app"]), &dirs(&destination, &[]), &mut summary).unwrap();
+        let actions = plan(
+            &dirs(&source, &["my_app"]),
+            &dirs(&destination, &[]),
+            &mut summary,
+        )
+        .unwrap();
         execute(&actions, &destination, &mut summary);
 
         assert_eq!(summary.units, 2);
         assert_eq!(summary.local_packages.len(), 1);
         assert!(summary.local_packages.contains("my-app"));
-        assert!(destination.join(format!("debug/build/serde/{HASH}/out/libserde.rlib")).is_file());
-        assert!(destination.join(format!("debug/deps/libsyn-{HASH}.rlib")).is_file());
-        assert!(destination.join(format!("debug/.fingerprint/syn-{HASH}/lib-syn")).is_file());
-        assert!(!destination.join(format!("debug/build/my-app/{HASH}")).exists());
-        assert!(!destination.join(format!("debug/deps/libmy_app-{OTHER_HASH}.rlib")).exists());
+        assert!(
+            destination
+                .join(format!("debug/build/serde/{HASH}/out/libserde.rlib"))
+                .is_file()
+        );
+        assert!(
+            destination
+                .join(format!("debug/deps/libsyn-{HASH}.rlib"))
+                .is_file()
+        );
+        assert!(
+            destination
+                .join(format!("debug/.fingerprint/syn-{HASH}/lib-syn"))
+                .is_file()
+        );
+        assert!(
+            !destination
+                .join(format!("debug/build/my-app/{HASH}"))
+                .exists()
+        );
+        assert!(
+            !destination
+                .join(format!("debug/deps/libmy_app-{OTHER_HASH}.rlib"))
+                .exists()
+        );
         assert!(!destination.join("debug/my-app").exists());
         assert!(!destination.join("debug/incremental").exists());
         assert_eq!(summary.stats.total(), 4_000 + 100 + 3_000);
@@ -492,10 +575,23 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let source = temp.path().join("source");
         let destination = temp.path().join("destination");
-        write(&source, &format!("debug/build/plain/{HASH}/out/generated.rs"), 100);
-        let cache = source.join(format!("debug/build/cmake-lib/{HASH}/out/build/CMakeCache.txt"));
+        write(
+            &source,
+            &format!("debug/build/plain/{HASH}/out/generated.rs"),
+            100,
+        );
+        let cache = source.join(format!(
+            "debug/build/cmake-lib/{HASH}/out/build/CMakeCache.txt"
+        ));
         fs::create_dir_all(cache.parent().unwrap()).unwrap();
-        fs::write(&cache, format!("CMAKE_CACHEFILE_DIR:INTERNAL={}/out/build\n", source.display())).unwrap();
+        fs::write(
+            &cache,
+            format!(
+                "CMAKE_CACHEFILE_DIR:INTERNAL={}/out/build\n",
+                source.display()
+            ),
+        )
+        .unwrap();
 
         let mut summary = Summary::default();
         let actions = plan(&dirs(&source, &[]), &dirs(&destination, &[]), &mut summary).unwrap();
@@ -504,8 +600,16 @@ mod tests {
         assert_eq!(summary.units, 1);
         assert_eq!(summary.path_dependent, 1);
         assert_eq!(summary.source_units, 2);
-        assert!(destination.join(format!("debug/build/plain/{HASH}")).is_dir());
-        assert!(!destination.join(format!("debug/build/cmake-lib/{HASH}")).exists());
+        assert!(
+            destination
+                .join(format!("debug/build/plain/{HASH}"))
+                .is_dir()
+        );
+        assert!(
+            !destination
+                .join(format!("debug/build/cmake-lib/{HASH}"))
+                .exists()
+        );
     }
 
     #[test]
@@ -513,7 +617,11 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let source = temp.path().join("source");
         let destination = temp.path().join("destination");
-        write(&source, &format!("debug/.fingerprint/syn-{HASH}/lib-syn"), 100);
+        write(
+            &source,
+            &format!("debug/.fingerprint/syn-{HASH}/lib-syn"),
+            100,
+        );
         write(&source, &format!("debug/deps/libsyn-{HASH}.rlib"), 3_000);
         write(&source, &format!("debug/deps/syn-{HASH}.d"), 100);
 
@@ -551,7 +659,11 @@ mod tests {
         let destination = temp.path().join("destination");
         write(&source, &format!("debug/build/serde/{HASH}/out/a"), 100);
         write(&source, &format!("debug/build/rand/{HASH}/out/b"), 100);
-        write(&destination, &format!("debug/build/serde/{HASH}/out/local"), 7);
+        write(
+            &destination,
+            &format!("debug/build/serde/{HASH}/out/local"),
+            7,
+        );
 
         let mut summary = Summary::default();
         let actions = plan(&dirs(&source, &[]), &dirs(&destination, &[]), &mut summary).unwrap();
@@ -559,9 +671,21 @@ mod tests {
 
         assert_eq!(summary.units, 1);
         assert_eq!(summary.present, 1);
-        assert!(destination.join(format!("debug/build/serde/{HASH}/out/local")).is_file());
-        assert!(!destination.join(format!("debug/build/serde/{HASH}/out/a")).exists());
-        assert!(destination.join(format!("debug/build/rand/{HASH}/out/b")).is_file());
+        assert!(
+            destination
+                .join(format!("debug/build/serde/{HASH}/out/local"))
+                .is_file()
+        );
+        assert!(
+            !destination
+                .join(format!("debug/build/serde/{HASH}/out/a"))
+                .exists()
+        );
+        assert!(
+            destination
+                .join(format!("debug/build/rand/{HASH}/out/b"))
+                .is_file()
+        );
     }
 
     #[test]
@@ -569,12 +693,25 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let shared = temp.path().join("shared");
         fs::create_dir(&shared).unwrap();
-        let err = plan(&dirs(&shared, &[]), &dirs(&shared, &[]), &mut Summary::default()).unwrap_err();
+        let err = plan(
+            &dirs(&shared, &[]),
+            &dirs(&shared, &[]),
+            &mut Summary::default(),
+        )
+        .unwrap_err();
         assert!(err.to_string().contains("same build directory"), "{err}");
 
         let missing = temp.path().join("missing");
-        let err = plan(&dirs(&missing, &[]), &dirs(&shared, &[]), &mut Summary::default()).unwrap_err();
-        assert!(err.to_string().contains("build the source worktree first"), "{err}");
+        let err = plan(
+            &dirs(&missing, &[]),
+            &dirs(&shared, &[]),
+            &mut Summary::default(),
+        )
+        .unwrap_err();
+        assert!(
+            err.to_string().contains("build the source worktree first"),
+            "{err}"
+        );
     }
 
     #[test]
@@ -602,21 +739,34 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let source = temp.path().join("source");
         let destination = temp.path().join("destination");
-        write(&source, &format!("debug/build/helper/{HASH}/out/libhelper.rlib"), 1_000);
+        write(
+            &source,
+            &format!("debug/build/helper/{HASH}/out/libhelper.rlib"),
+            1_000,
+        );
         write(
             &source,
             &format!("debug/build/helper/{HASH}/fingerprint/lib-helper.json"),
             0,
         );
         fs::write(
-            source.join(format!("debug/build/helper/{HASH}/fingerprint/lib-helper.json")),
+            source.join(format!(
+                "debug/build/helper/{HASH}/fingerprint/lib-helper.json"
+            )),
             r#"{"local":[{"CheckDepInfo":{"dep_info":"x.d","fingerprint":"mtime"}}]}"#,
         )
         .unwrap();
-        write(&source, &format!("debug/build/serde/{OTHER_HASH}/out/libserde.rlib"), 1_000);
-        fs::create_dir_all(source.join(format!("debug/build/serde/{OTHER_HASH}/fingerprint"))).unwrap();
+        write(
+            &source,
+            &format!("debug/build/serde/{OTHER_HASH}/out/libserde.rlib"),
+            1_000,
+        );
+        fs::create_dir_all(source.join(format!("debug/build/serde/{OTHER_HASH}/fingerprint")))
+            .unwrap();
         fs::write(
-            source.join(format!("debug/build/serde/{OTHER_HASH}/fingerprint/lib-serde.json")),
+            source.join(format!(
+                "debug/build/serde/{OTHER_HASH}/fingerprint/lib-serde.json"
+            )),
             r#"{"local":[{"Precalculated":"1.0.0"}]}"#,
         )
         .unwrap();
@@ -627,8 +777,16 @@ mod tests {
 
         assert_eq!(summary.units, 1);
         assert!(summary.local_packages.contains("helper"));
-        assert!(destination.join(format!("debug/build/serde/{OTHER_HASH}")).is_dir());
-        assert!(!destination.join(format!("debug/build/helper/{HASH}")).exists());
+        assert!(
+            destination
+                .join(format!("debug/build/serde/{OTHER_HASH}"))
+                .is_dir()
+        );
+        assert!(
+            !destination
+                .join(format!("debug/build/helper/{HASH}"))
+                .exists()
+        );
     }
 
     #[test]
@@ -640,14 +798,20 @@ mod tests {
         fs::create_dir_all(baked.join("run")).unwrap();
         fs::write(
             baked.join("run/stdout"),
-            format!("cargo:rustc-env=GEN_DIR={}/debug/build/baked/out\n", source.display()),
+            format!(
+                "cargo:rustc-env=GEN_DIR={}/debug/build/baked/out\n",
+                source.display()
+            ),
         )
         .unwrap();
         let linked = source.join(format!("debug/build/linked/{OTHER_HASH}"));
         fs::create_dir_all(linked.join("run")).unwrap();
         fs::write(
             linked.join("run/stdout"),
-            format!("cargo:rustc-link-search=native={}/debug/build/linked/out\n", source.display()),
+            format!(
+                "cargo:rustc-link-search=native={}/debug/build/linked/out\n",
+                source.display()
+            ),
         )
         .unwrap();
 
@@ -663,14 +827,38 @@ mod tests {
     fn removes_temporary_names_left_by_an_interrupted_run() {
         let temp = tempfile::tempdir().unwrap();
         let destination = temp.path().join("destination");
-        write(&destination, &format!("debug/build/clap/{HASH}.descale-partial/out/x"), 100);
-        write(&destination, "debug/deps/libx-0123456789abcdef.rlib.descale-partial", 100);
-        write(&destination, &format!("debug/build/clap/{OTHER_HASH}/out/keep"), 100);
+        write(
+            &destination,
+            &format!("debug/build/clap/{HASH}.descale-partial/out/x"),
+            100,
+        );
+        write(
+            &destination,
+            "debug/deps/libx-0123456789abcdef.rlib.descale-partial",
+            100,
+        );
+        write(
+            &destination,
+            &format!("debug/build/clap/{OTHER_HASH}/out/keep"),
+            100,
+        );
 
         execute(&[], &destination, &mut Summary::default());
 
-        assert!(!destination.join(format!("debug/build/clap/{HASH}.descale-partial")).exists());
-        assert!(!destination.join("debug/deps/libx-0123456789abcdef.rlib.descale-partial").exists());
-        assert!(destination.join(format!("debug/build/clap/{OTHER_HASH}/out/keep")).is_file());
+        assert!(
+            !destination
+                .join(format!("debug/build/clap/{HASH}.descale-partial"))
+                .exists()
+        );
+        assert!(
+            !destination
+                .join("debug/deps/libx-0123456789abcdef.rlib.descale-partial")
+                .exists()
+        );
+        assert!(
+            destination
+                .join(format!("debug/build/clap/{OTHER_HASH}/out/keep"))
+                .is_file()
+        );
     }
 }

@@ -15,18 +15,37 @@ fn reports_every_worktree_and_ignores_workspace_crates() {
     let temp = tempfile::tempdir().unwrap();
     let repo = sample_repo(temp.path());
     let feature = temp.path().join("repo-feature");
-    git(&repo, &["worktree", "add", "-q", feature.to_str().unwrap(), "-b", "feature"]);
+    git(
+        &repo,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            feature.to_str().unwrap(),
+            "-b",
+            "feature",
+        ],
+    );
     run("cargo", &repo, &["build", "-q", "--offline"]);
     run("cargo", &feature, &["build", "-q", "--offline"]);
 
     let text = report(&feature);
 
     let headline = text.lines().next().unwrap();
-    assert!(headline.contains(" in 2 worktrees, 0 B duplicated"), "headline was: {headline}");
+    assert!(
+        headline.contains(" in 2 worktrees, 0 B duplicated"),
+        "headline was: {headline}"
+    );
     assert!(!headline.starts_with("0 B"), "headline was: {headline}");
     let rows: Vec<&str> = text.lines().filter(|line| line.contains("repo")).collect();
-    assert!(rows.iter().any(|row| row.contains("repo-feature") && row.contains("feature")));
-    assert!(rows.iter().any(|row| !row.contains("repo-feature") && row.contains("main")));
+    assert!(
+        rows.iter()
+            .any(|row| row.contains("repo-feature") && row.contains("feature"))
+    );
+    assert!(
+        rows.iter()
+            .any(|row| !row.contains("repo-feature") && row.contains("main"))
+    );
 }
 
 #[test]
@@ -34,13 +53,26 @@ fn skips_a_nested_worktree_without_its_own_manifest() {
     let temp = tempfile::tempdir().unwrap();
     let repo = sample_repo(temp.path());
     let nested = repo.join(".worktrees/docs");
-    git(&repo, &["worktree", "add", "-q", nested.to_str().unwrap(), "-b", "docs"]);
+    git(
+        &repo,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            nested.to_str().unwrap(),
+            "-b",
+            "docs",
+        ],
+    );
     fs::remove_file(nested.join("Cargo.toml")).unwrap();
 
     let text = report(&repo);
 
     let skipped = text.split("Skipped").nth(1).expect("a Skipped section");
-    assert!(skipped.contains(".worktrees"), "skipped section was: {skipped}");
+    assert!(
+        skipped.contains(".worktrees"),
+        "skipped section was: {skipped}"
+    );
     assert!(!text.contains("shares a directory"));
 }
 

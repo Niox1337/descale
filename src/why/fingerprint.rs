@@ -271,7 +271,9 @@ pub fn read_unit(paths: &[PathBuf], hash: &str) -> Option<UnitFiles> {
     let suffix = format!("-{hash}");
     let proc_macro = fingerprint.kind() == Kind::Normal
         && fingerprint.label.starts_with("lib-")
-        && !artifacts.iter().any(|path| extension_is(path, &["rlib", "rmeta"]))
+        && !artifacts
+            .iter()
+            .any(|path| extension_is(path, &["rlib", "rmeta"]))
         && artifacts.iter().any(|path| {
             extension_is(path, &["dylib", "so", "dll"])
                 && path
@@ -296,7 +298,9 @@ fn read_fingerprint(dir: &Path) -> Option<Fingerprint> {
     let json = read_limited(&document);
     let number = read_limited(&dir.join(&label));
     let mut fingerprint = Fingerprint::from_text(&label, json.as_deref(), number.as_deref());
-    fingerprint.modified = fs::metadata(&document).and_then(|meta| meta.modified()).ok();
+    fingerprint.modified = fs::metadata(&document)
+        .and_then(|meta| meta.modified())
+        .ok();
     Some(fingerprint)
 }
 
@@ -306,7 +310,10 @@ fn recognize_action(kind: Kind, artifacts: &[PathBuf]) -> Action {
         Kind::BuildScriptRun => return Action::Run,
         _ => {}
     }
-    let extension = |path: &PathBuf| path.extension().map(|ext| ext.to_string_lossy().into_owned());
+    let extension = |path: &PathBuf| {
+        path.extension()
+            .map(|ext| ext.to_string_lossy().into_owned())
+    };
     let clippy = artifacts
         .iter()
         .filter(|path| extension(path).as_deref() == Some("d"))
@@ -322,7 +329,11 @@ fn recognize_action(kind: Kind, artifacts: &[PathBuf]) -> Action {
             _ => return Action::Build,
         }
     }
-    if metadata { Action::Check } else { Action::Unknown }
+    if metadata {
+        Action::Check
+    } else {
+        Action::Unknown
+    }
 }
 
 fn files_in(dir: &Path) -> Vec<PathBuf> {
@@ -347,22 +358,31 @@ fn read_limited(path: &Path) -> Option<String> {
 mod tests {
     use std::fs;
 
-    use super::{Action, Dependency, Fingerprint, Kind, decode_number, parse_feature_list, read_unit};
+    use super::{
+        Action, Dependency, Fingerprint, Kind, decode_number, parse_feature_list, read_unit,
+    };
 
     /// A build script run document written by Cargo 1.100.
     const RUN: &str = r#"{"rustc":13383937098559836816,"features":"","declared_features":"","target":0,"profile":0,"path":0,"deps":[[12291222773058448422,"build_script_build",false,6389461414162983365]],"local":[{"RerunIfChanged":{"output":"debug/build/dep/48cea5fa89aa8873/run/stdout","paths":["build.rs"]}},{"RerunIfEnvChanged":{"var":"DEP_MODE","val":"1"}},{"RerunIfEnvChanged":{"var":"CC","val":null}}],"rustflags":[],"config":0,"compile_kind":0}"#;
 
     #[test]
     fn decodes_little_endian_fingerprint_numbers() {
-        assert_eq!(decode_number("003f3dbc351db7fb\n"), Some(18_137_998_140_886_564_608));
-        assert_eq!(decode_number("4b62658e8b95c1c7"), Some(14_393_950_310_674_817_611));
+        assert_eq!(
+            decode_number("003f3dbc351db7fb\n"),
+            Some(18_137_998_140_886_564_608)
+        );
+        assert_eq!(
+            decode_number("4b62658e8b95c1c7"),
+            Some(14_393_950_310_674_817_611)
+        );
         assert_eq!(decode_number("4b62658e"), None);
         assert_eq!(decode_number("zz62658e8b95c1c7"), None);
     }
 
     #[test]
     fn reads_dependencies_and_tracked_environment() {
-        let fingerprint = Fingerprint::from_text("run-build-script-build-script-build", Some(RUN), None);
+        let fingerprint =
+            Fingerprint::from_text("run-build-script-build-script-build", Some(RUN), None);
         assert_eq!(fingerprint.kind(), Kind::BuildScriptRun);
         assert_eq!(
             fingerprint.deps(),
@@ -374,7 +394,10 @@ mod tests {
         );
         assert_eq!(
             fingerprint.tracked_env(),
-            [("CC".to_owned(), None), ("DEP_MODE".to_owned(), Some("1".to_owned()))]
+            [
+                ("CC".to_owned(), None),
+                ("DEP_MODE".to_owned(), Some("1".to_owned()))
+            ]
         );
     }
 
@@ -383,7 +406,11 @@ mod tests {
         let broken = Fingerprint::from_text("lib-x", Some("{not json"), Some("short"));
         assert!(broken.fields.is_none() && broken.number.is_none());
         assert!(broken.deps().is_empty() && broken.tracked_env().is_empty());
-        let odd = Fingerprint::from_text("lib-x", Some(r#"{"deps":[5,[],["only"],[1,2]],"local":{}}"#), None);
+        let odd = Fingerprint::from_text(
+            "lib-x",
+            Some(r#"{"deps":[5,[],["only"],[1,2]],"local":{}}"#),
+            None,
+        );
         let names: Vec<String> = odd.deps().into_iter().map(|dep| dep.name).collect();
         assert_eq!(names, ["only"]);
         assert!(odd.tracked_env().is_empty());
@@ -408,8 +435,14 @@ mod tests {
         assert_eq!(Kind::from_label("bin-app"), Kind::Normal);
         assert_eq!(Kind::from_label("test-lib-app"), Kind::Test);
         assert_eq!(Kind::from_label("doc-lib-app"), Kind::Doc);
-        assert_eq!(Kind::from_label("build-script-build-script-build"), Kind::BuildScript);
-        assert_eq!(Kind::from_label("run-build-script-build-script-build"), Kind::BuildScriptRun);
+        assert_eq!(
+            Kind::from_label("build-script-build-script-build"),
+            Kind::BuildScript
+        );
+        assert_eq!(
+            Kind::from_label("run-build-script-build-script-build"),
+            Kind::BuildScriptRun
+        );
     }
 
     #[test]
@@ -428,7 +461,10 @@ mod tests {
         write("v2/check/out/a-1.d", "a: src/lib.rs\n");
         write("v2/clippy/fingerprint/lib-a.json", json);
         write("v2/clippy/out/liba-2.rmeta", "");
-        write("v2/clippy/out/a-2.d", "a: src/lib.rs\n# env-dep:CLIPPY_ARGS=\n");
+        write(
+            "v2/clippy/out/a-2.d",
+            "a: src/lib.rs\n# env-dep:CLIPPY_ARGS=\n",
+        );
         write("legacy/.fingerprint/a-3/lib-a.json", json);
         write("legacy/deps/liba-3.rlib", "");
         write("legacy/deps/a-3.d", "a: src/lib.rs\n");
@@ -438,12 +474,18 @@ mod tests {
         assert_eq!(check.fingerprint.label, "lib-a");
         assert_eq!(check.fingerprint.number, Some(18_137_998_140_886_564_608));
         assert!(check.fingerprint.modified.is_some());
-        assert_eq!(read_unit(&[root.join("v2/clippy")], "2").unwrap().action, Action::Clippy);
-        let legacy = read_unit(&[
-            root.join("legacy/.fingerprint/a-3"),
-            root.join("legacy/deps/liba-3.rlib"),
-            root.join("legacy/deps/a-3.d"),
-        ], "3")
+        assert_eq!(
+            read_unit(&[root.join("v2/clippy")], "2").unwrap().action,
+            Action::Clippy
+        );
+        let legacy = read_unit(
+            &[
+                root.join("legacy/.fingerprint/a-3"),
+                root.join("legacy/deps/liba-3.rlib"),
+                root.join("legacy/deps/a-3.d"),
+            ],
+            "3",
+        )
         .unwrap();
         assert_eq!(legacy.action, Action::Build);
         assert!(!legacy.proc_macro);

@@ -106,7 +106,12 @@ struct Unit {
 
 /// Measures the units below the existing directories of `dirs` and attributes them to packages.
 /// Relative dep-info paths are read against `workspace_root`. Returns `None` when no directory exists.
-pub fn measure(graph: &Graph, dirs: &[PathBuf], workspace_root: &Path, selection: &Selection) -> Option<Sizes> {
+pub fn measure(
+    graph: &Graph,
+    dirs: &[PathBuf],
+    workspace_root: &Path,
+    selection: &Selection,
+) -> Option<Sizes> {
     let scanned = distinct_existing(dirs);
     if scanned.is_empty() {
         return None;
@@ -119,13 +124,19 @@ pub fn measure(graph: &Graph, dirs: &[PathBuf], workspace_root: &Path, selection
         let classification = layout::classify(dir, &mut walker);
         for (key, paths) in classification.units {
             let evidence = inspect(&paths, workspace_root);
-            units.push(Unit { key, paths, evidence });
+            units.push(Unit {
+                key,
+                paths,
+                evidence,
+            });
         }
         rest.extend(classification.incremental);
         rest.extend(classification.other);
         directories.extend(classification.directories);
     }
-    let root = workspace_root.canonicalize().map_or_else(|_| workspace_root.to_path_buf(), |root| plain_path(&root));
+    let root = workspace_root
+        .canonicalize()
+        .map_or_else(|_| workspace_root.to_path_buf(), |root| plain_path(&root));
     let outside_workspace = scanned.iter().any(|dir| !dir.starts_with(&root));
     let matcher = Matcher::new(graph, &scanned);
     let owners = attribute(&matcher, &units);
@@ -133,7 +144,9 @@ pub fn measure(graph: &Graph, dirs: &[PathBuf], workspace_root: &Path, selection
     let cross_dirs = selection.cross
         && selection.triple.as_ref().is_some_and(|triple| {
             let prefix = format!("{triple}/");
-            units.iter().any(|unit| unit.key.profile.starts_with(&prefix))
+            units
+                .iter()
+                .any(|unit| unit.key.profile.starts_with(&prefix))
         });
     let count = graph.packages.len();
     let mut sizes = Sizes {
@@ -156,7 +169,9 @@ pub fn measure(graph: &Graph, dirs: &[PathBuf], workspace_root: &Path, selection
         let bytes: u64 = unit.paths.iter().map(|path| walker.size(path)).sum();
         sizes.total += bytes;
         let host_side = unit.evidence.kind == Kind::BuildScript
-            || package.is_some_and(|p| graph.packages[p].proc_macro || selection.host_packages.contains(&p));
+            || package.is_some_and(|p| {
+                graph.packages[p].proc_macro || selection.host_packages.contains(&p)
+            });
         if !selection.keeps(&unit.key.profile, cross_dirs, host_side) {
             continue;
         }
@@ -168,7 +183,9 @@ pub fn measure(graph: &Graph, dirs: &[PathBuf], workspace_root: &Path, selection
                     Kind::BuildScript => sizes.build_scripts[package] += bytes,
                     Kind::Library => {
                         sizes.libraries[package] += bytes;
-                        *libraries_per_profile.entry((package, unit.key.profile.as_str())).or_default() += 1;
+                        *libraries_per_profile
+                            .entry((package, unit.key.profile.as_str()))
+                            .or_default() += 1;
                     }
                     Kind::Other => {}
                 }
@@ -197,7 +214,10 @@ impl Selection {
         let Some(triple) = &self.triple else {
             return true;
         };
-        if profile.strip_prefix(triple.as_str()).is_some_and(|rest| rest.starts_with('/')) {
+        if profile
+            .strip_prefix(triple.as_str())
+            .is_some_and(|rest| rest.starts_with('/'))
+        {
             return true;
         }
         if profile.contains('/') {
@@ -236,7 +256,11 @@ fn inspect(paths: &[PathBuf], workspace_root: &Path) -> Evidence {
         if !path.is_dir() {
             continue;
         }
-        for (dir, wanted) in [(path.clone(), "dj"), (path.join("fingerprint"), "j"), (path.join("out"), "d")] {
+        for (dir, wanted) in [
+            (path.clone(), "dj"),
+            (path.join("fingerprint"), "j"),
+            (path.join("out"), "d"),
+        ] {
             let Ok(entries) = fs::read_dir(&dir) else {
                 continue;
             };
@@ -254,8 +278,15 @@ fn inspect(paths: &[PathBuf], workspace_root: &Path) -> Evidence {
     fingerprints.sort();
 
     let mut evidence = Evidence::default();
-    let file_name = |file: &PathBuf| file.file_name().and_then(|name| name.to_str()).unwrap_or_default().to_owned();
-    let runs_build_script = fingerprints.iter().any(|file| file_name(file).starts_with("run-"));
+    let file_name = |file: &PathBuf| {
+        file.file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or_default()
+            .to_owned()
+    };
+    let runs_build_script = fingerprints
+        .iter()
+        .any(|file| file_name(file).starts_with("run-"));
     for file in &fingerprints {
         let name = file_name(file);
         if name.starts_with("run-build-script") || name.starts_with("build-script") {
@@ -266,7 +297,10 @@ fn inspect(paths: &[PathBuf], workspace_root: &Path) -> Evidence {
         if let Ok(hash) = fs::read_to_string(file.with_extension("")) {
             evidence.fingerprints.push(hash.trim().to_owned());
         }
-        let Some(json) = fs::read(file).ok().and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok()) else {
+        let Some(json) = fs::read(file)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        else {
             continue;
         };
         if evidence.version.is_none() {
@@ -281,7 +315,13 @@ fn inspect(paths: &[PathBuf], workspace_root: &Path) -> Evidence {
         evidence.sources = dep_infos
             .iter()
             .flat_map(|file| layout::dep_info_entries(file))
-            .map(|source| if source.is_absolute() { source } else { workspace_root.join(source) })
+            .map(|source| {
+                if source.is_absolute() {
+                    source
+                } else {
+                    workspace_root.join(source)
+                }
+            })
             .collect();
     }
     evidence
@@ -307,7 +347,10 @@ fn precalculated_version(fingerprint: &Value) -> Option<String> {
 fn is_version(text: &str) -> bool {
     let core = text.split(['-', '+']).next().unwrap_or_default();
     let parts: Vec<&str> = core.split('.').collect();
-    parts.len() == 3 && parts.iter().all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+    parts.len() == 3
+        && parts
+            .iter()
+            .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
 }
 
 /// The fingerprint hash of the build script unit, from a `deps` entry such as
@@ -353,7 +396,10 @@ impl<'a> Matcher<'a> {
                     roots.entry(plain_path(&canonical)).or_insert(index);
                 }
             }
-            names.entry(normalize(&package.name)).or_default().push(index);
+            names
+                .entry(normalize(&package.name))
+                .or_default()
+                .push(index);
         }
         Self {
             graph,
@@ -371,7 +417,11 @@ impl<'a> Matcher<'a> {
             if self.scanned.iter().any(|dir| source.starts_with(dir)) {
                 continue;
             }
-            if let Some(package) = source.ancestors().skip(1).find_map(|dir| self.roots.get(dir)) {
+            if let Some(package) = source
+                .ancestors()
+                .skip(1)
+                .find_map(|dir| self.roots.get(dir))
+            {
                 *votes.entry(*package).or_default() += 1;
             }
         }
@@ -391,10 +441,11 @@ impl<'a> Matcher<'a> {
             .filter(|&index| {
                 let package = &self.graph.packages[index];
                 let wanted = format!("{}-{}", package.name, package.version);
-                sources
-                    .iter()
-                    .take(1)
-                    .any(|source| source.components().any(|part| part.as_os_str() == wanted.as_str()))
+                sources.iter().take(1).any(|source| {
+                    source
+                        .components()
+                        .any(|part| part.as_os_str() == wanted.as_str())
+                })
             })
             .collect();
         match found.as_slice() {
@@ -407,7 +458,11 @@ impl<'a> Matcher<'a> {
     fn names_unit(&self, package: usize, unit: &str) -> bool {
         let unit = normalize(unit);
         let package = &self.graph.packages[package];
-        normalize(&package.name) == unit || package.targets.iter().any(|target| normalize(target) == unit)
+        normalize(&package.name) == unit
+            || package
+                .targets
+                .iter()
+                .any(|target| normalize(target) == unit)
     }
 
     fn by_version(&self, unit: &str, version: &str) -> ByVersion {
@@ -454,7 +509,11 @@ fn attribute(matcher: &Matcher<'_>, units: &[Unit]) -> Vec<Owner> {
                     .or_else(|| matcher.by_directory_name(&unit.key.name, &evidence.sources));
                 return Some(found.map_or(Owner::Elsewhere, Owner::Package));
             }
-            match evidence.version.as_deref().map(|version| matcher.by_version(&unit.key.name, version)) {
+            match evidence
+                .version
+                .as_deref()
+                .map(|version| matcher.by_version(&unit.key.name, version))
+            {
                 Some(ByVersion::One(package)) => Some(Owner::Package(package)),
                 Some(ByVersion::None) => Some(Owner::Elsewhere),
                 Some(ByVersion::Several) | None => None,
@@ -482,7 +541,10 @@ fn attribute(matcher: &Matcher<'_>, units: &[Unit]) -> Vec<Owner> {
             .cloned();
         *owner = Some(linked.unwrap_or_else(|| matcher.by_name(&unit.key.name)));
     }
-    owners.into_iter().map(|owner| owner.unwrap_or(Owner::Elsewhere)).collect()
+    owners
+        .into_iter()
+        .map(|owner| owner.unwrap_or(Owner::Elsewhere))
+        .collect()
 }
 
 #[cfg(test)]
@@ -519,7 +581,10 @@ mod tests {
     }
 
     fn dep_info(path: &Path, sources: &[&Path]) {
-        let list: Vec<String> = sources.iter().map(|source| source.display().to_string()).collect();
+        let list: Vec<String> = sources
+            .iter()
+            .map(|source| source.display().to_string())
+            .collect();
         text(path, &format!("{}: {}\n", path.display(), list.join(" ")));
     }
 
@@ -527,13 +592,29 @@ mod tests {
     /// crates.io. Package directories live below `src`, the workspace root is `src/app-0.1.0`.
     fn graph(src: &Path) -> Graph {
         let mut value = metadata(
-            &[("app", "0.1.0", None), ("dup", "1.0.0", GIT), ("dup", "2.0.0", CRATES)],
+            &[
+                ("app", "0.1.0", None),
+                ("dup", "1.0.0", GIT),
+                ("dup", "2.0.0", CRATES),
+            ],
             &["app"],
-            &[("app", "dup@1.0.0", "normal"), ("app", "dup@2.0.0", "normal")],
+            &[
+                ("app", "dup@1.0.0", "normal"),
+                ("app", "dup@2.0.0", "normal"),
+            ],
         );
         for package in value["packages"].as_array_mut().unwrap() {
-            let dir = format!("{}-{}", package["name"].as_str().unwrap(), package["version"].as_str().unwrap());
-            package["manifest_path"] = src.join(dir).join("Cargo.toml").display().to_string().into();
+            let dir = format!(
+                "{}-{}",
+                package["name"].as_str().unwrap(),
+                package["version"].as_str().unwrap()
+            );
+            package["manifest_path"] = src
+                .join(dir)
+                .join("Cargo.toml")
+                .display()
+                .to_string()
+                .into();
         }
         Graph::parse(&value, None).unwrap()
     }
@@ -543,7 +624,11 @@ mod tests {
     }
 
     fn of(graph: &Graph, sizes: &Sizes, name: &str, version: &str) -> u64 {
-        let index = graph.packages.iter().position(|p| p.name == name && p.version == version).unwrap();
+        let index = graph
+            .packages
+            .iter()
+            .position(|p| p.name == name && p.version == version)
+            .unwrap();
         sizes.packages[index]
     }
 
@@ -557,27 +642,54 @@ mod tests {
         write(&build.join("debug/.cargo-lock"), 0);
         let unit = |name: &str, hash: &str| build.join("debug/build").join(name).join(hash);
 
-        dep_info(&unit("dup", LIB_V1).join("out/dup-x.d"), &[&src.join("dup-1.0.0/src/lib.rs")]);
+        dep_info(
+            &unit("dup", LIB_V1).join("out/dup-x.d"),
+            &[&src.join("dup-1.0.0/src/lib.rs")],
+        );
         write(&unit("dup", LIB_V1).join("out/libdup.rlib"), 100_000);
         text(&unit("dup", LIB_V1).join("fingerprint/lib-dup.json"), "{}");
-        dep_info(&unit("dup", LIB_V2).join("out/dup-x.d"), &[&src.join("dup-2.0.0/src/lib.rs")]);
+        dep_info(
+            &unit("dup", LIB_V2).join("out/dup-x.d"),
+            &[&src.join("dup-2.0.0/src/lib.rs")],
+        );
         write(&unit("dup", LIB_V2).join("out/libdup.rlib"), 300_000);
-        dep_info(&unit("dup", SCRIPT_V1).join("out/build_script_build.d"), &[&src.join("dup-1.0.0/build.rs")]);
-        text(&unit("dup", SCRIPT_V1).join("fingerprint/build-script-build-script-build.json"), "{}");
-        text(&unit("dup", SCRIPT_V1).join("fingerprint/build-script-build-script-build"), SCRIPT_FINGERPRINT);
+        dep_info(
+            &unit("dup", SCRIPT_V1).join("out/build_script_build.d"),
+            &[&src.join("dup-1.0.0/build.rs")],
+        );
+        text(
+            &unit("dup", SCRIPT_V1).join("fingerprint/build-script-build-script-build.json"),
+            "{}",
+        );
+        text(
+            &unit("dup", SCRIPT_V1).join("fingerprint/build-script-build-script-build"),
+            SCRIPT_FINGERPRINT,
+        );
         // A git package records its commit, which is not a version and must not stop the link.
         let run = json!({
             "local": [{"Precalculated": "0123abcd"}],
             "deps": [[1, "build_script_build", false, SCRIPT_FINGERPRINT_DECIMAL]],
         });
-        text(&unit("dup", RUN_V1).join("fingerprint/run-build-script-build-script-build.json"), &run.to_string());
+        text(
+            &unit("dup", RUN_V1).join("fingerprint/run-build-script-build-script-build.json"),
+            &run.to_string(),
+        );
         write(&unit("dup", RUN_V1).join("out/generated.a"), 500_000);
-        dep_info(&unit("dup", STALE).join("out/dup-x.d"), &[&src.join("dup-0.9.0/src/lib.rs")]);
+        dep_info(
+            &unit("dup", STALE).join("out/dup-x.d"),
+            &[&src.join("dup-0.9.0/src/lib.rs")],
+        );
         write(&unit("dup", STALE).join("out/libdup.rlib"), 700_000);
-        dep_info(&unit("app", MEMBER).join("out/app-x.d"), &[Path::new("src/lib.rs")]);
+        dep_info(
+            &unit("app", MEMBER).join("out/app-x.d"),
+            &[Path::new("src/lib.rs")],
+        );
         write(&unit("app", MEMBER).join("out/libapp.rlib"), 200_000);
         // A removed member, or a member of another workspace, compiled from the same relative path.
-        dep_info(&unit("gone", MEMBER).join("out/gone-x.d"), &[Path::new("src/lib.rs")]);
+        dep_info(
+            &unit("gone", MEMBER).join("out/gone-x.d"),
+            &[Path::new("src/lib.rs")],
+        );
         write(&unit("gone", MEMBER).join("out/libgone.rlib"), 50_000);
 
         let sizes = measured(&graph, &build, &root);
@@ -587,11 +699,23 @@ mod tests {
         assert!((300_000..400_000).contains(&v2), "version 2 had {v2}");
         let app = of(&graph, &sizes, "app", "0.1.0");
         assert!((200_000..300_000).contains(&app), "member had {app}");
-        let dup1 = graph.packages.iter().position(|p| p.version == "1.0.0").unwrap();
-        assert!(sizes.build_scripts[dup1] >= 500_000, "build script had {}", sizes.build_scripts[dup1]);
+        let dup1 = graph
+            .packages
+            .iter()
+            .position(|p| p.version == "1.0.0")
+            .unwrap();
+        assert!(
+            sizes.build_scripts[dup1] >= 500_000,
+            "build script had {}",
+            sizes.build_scripts[dup1]
+        );
         assert_eq!(sizes.library_builds[dup1], 1);
         assert!(sizes.by_name.is_empty());
-        assert!((750_000..850_000).contains(&sizes.unattributed), "unattributed {}", sizes.unattributed);
+        assert!(
+            (750_000..850_000).contains(&sizes.unattributed),
+            "unattributed {}",
+            sizes.unattributed
+        );
         assert!(sizes.total >= sizes.packages.iter().sum::<u64>() + sizes.unattributed);
     }
 
@@ -603,24 +727,47 @@ mod tests {
         let graph = graph(&src);
         let profile = build.join("debug");
 
-        dep_info(&profile.join(format!("deps/dup-{LIB_V1}.d")), &[&src.join("dup-1.0.0/src/lib.rs")]);
+        dep_info(
+            &profile.join(format!("deps/dup-{LIB_V1}.d")),
+            &[&src.join("dup-1.0.0/src/lib.rs")],
+        );
         write(&profile.join(format!("deps/libdup-{LIB_V1}.rlib")), 100_000);
-        write(&profile.join(format!(".fingerprint/dup-{LIB_V1}/lib-dup.json")), 10);
-        dep_info(&profile.join(format!("deps/dup-{LIB_V2}.d")), &[&src.join("dup-2.0.0/src/lib.rs")]);
+        write(
+            &profile.join(format!(".fingerprint/dup-{LIB_V1}/lib-dup.json")),
+            10,
+        );
+        dep_info(
+            &profile.join(format!("deps/dup-{LIB_V2}.d")),
+            &[&src.join("dup-2.0.0/src/lib.rs")],
+        );
         write(&profile.join(format!("deps/libdup-{LIB_V2}.rlib")), 300_000);
-        write(&profile.join(format!(".fingerprint/dup-{LIB_V2}/lib-dup.json")), 10);
+        write(
+            &profile.join(format!(".fingerprint/dup-{LIB_V2}/lib-dup.json")),
+            10,
+        );
         text(
-            &profile.join(format!(".fingerprint/dup-{RUN_V1}/run-build-script-build-script-build.json")),
+            &profile.join(format!(
+                ".fingerprint/dup-{RUN_V1}/run-build-script-build-script-build.json"
+            )),
             r#"{"local":[{"Precalculated":"2.0.0"}],"deps":[]}"#,
         );
-        write(&profile.join(format!("build/dup-{RUN_V1}/out/generated.a")), 500_000);
-        write(&profile.join(format!("build/dup-{STALE}/out/unknown.bin")), 200_000);
+        write(
+            &profile.join(format!("build/dup-{RUN_V1}/out/generated.a")),
+            500_000,
+        );
+        write(
+            &profile.join(format!("build/dup-{STALE}/out/unknown.bin")),
+            200_000,
+        );
 
         let sizes = measured(&graph, &build, &src);
         let v2 = of(&graph, &sizes, "dup", "2.0.0");
         assert!((800_000..900_000).contains(&v2), "version 2 had {v2}");
         let by_name: u64 = sizes.by_name.values().sum();
-        assert!((200_000..300_000).contains(&by_name), "by name had {by_name}");
+        assert!(
+            (200_000..300_000).contains(&by_name),
+            "by name had {by_name}"
+        );
     }
 
     #[test]
@@ -634,9 +781,18 @@ mod tests {
         assert!(selection.keeps("x86_64-pc-windows-msvc/release", true, false));
         assert!(!selection.keeps("x86_64-pc-windows-msvc/debug", true, false));
         assert!(!selection.keeps("wasm32-unknown-unknown/release", true, false));
-        assert!(!selection.keeps("release", true, false), "a host build of a target crate");
-        assert!(selection.keeps("release", true, true), "a host build that a build script needs");
-        assert!(selection.keeps("release", false, false), "no cross builds exist");
+        assert!(
+            !selection.keeps("release", true, false),
+            "a host build of a target crate"
+        );
+        assert!(
+            selection.keeps("release", true, true),
+            "a host build that a build script needs"
+        );
+        assert!(
+            selection.keeps("release", false, false),
+            "no cross builds exist"
+        );
     }
 
     #[test]

@@ -141,8 +141,16 @@ mod tests {
         let config = ConfigEnv::load(&root.join("ws/member"));
         assert_eq!(config.value("OUTER", None).as_deref(), Some("outer"));
         assert_eq!(config.value("SHADOWED", None).as_deref(), Some("inner"));
-        assert_eq!(config.value("SHADOWED", Some("shell".to_owned())).as_deref(), Some("shell"));
-        assert_eq!(config.value("FORCED", Some("shell".to_owned())).as_deref(), Some("config"));
+        assert_eq!(
+            config
+                .value("SHADOWED", Some("shell".to_owned()))
+                .as_deref(),
+            Some("shell")
+        );
+        assert_eq!(
+            config.value("FORCED", Some("shell".to_owned())).as_deref(),
+            Some("config")
+        );
         let data = config.value("DATA", None).unwrap();
         assert_eq!(Path::new(&data), root.join("ws").join("assets"));
         assert_eq!(config.value("UNSET", None), None);
@@ -152,7 +160,10 @@ mod tests {
     fn ignores_files_that_do_not_parse() {
         let mut config = ConfigEnv::default();
         config.add("[env\nX = 1", Path::new("/w/.cargo/config.toml"));
-        config.add("[env]\nX = 1\nY = { force = true }\n", Path::new("/w/.cargo/config.toml"));
+        config.add(
+            "[env]\nX = 1\nY = { force = true }\n",
+            Path::new("/w/.cargo/config.toml"),
+        );
         assert_eq!(config.value("X", None), None);
         assert_eq!(config.value("Y", None), None);
     }

@@ -70,7 +70,8 @@ impl Walker {
         };
         let mut children = Vec::new();
         for entry in entries {
-            match entry.and_then(|entry| Ok((entry.file_name(), entry.path(), entry.file_type()?))) {
+            match entry.and_then(|entry| Ok((entry.file_name(), entry.path(), entry.file_type()?)))
+            {
                 Ok((name, path, file_type)) => children.push(Child {
                     name: name.to_string_lossy().into_owned(),
                     path,
@@ -135,7 +136,8 @@ impl Walker {
             return false;
         };
         allocated >= SHARED_BLOCKS_MIN_BYTES
-            && physical::first_shared_block(&path).is_some_and(|block| self.shared.contains(&(dev, block)))
+            && physical::first_shared_block(&path)
+                .is_some_and(|block| self.shared.contains(&(dev, block)))
     }
 
     #[cfg(not(unix))]
@@ -197,7 +199,11 @@ impl Walker {
         if meta.nlink() > 1 && !self.linked.insert((meta.dev(), meta.ino())) {
             return 0;
         }
-        let minimum = if self.thorough { 1 } else { SHARED_BLOCKS_MIN_BYTES };
+        let minimum = if self.thorough {
+            1
+        } else {
+            SHARED_BLOCKS_MIN_BYTES
+        };
         if meta.is_file() && allocated >= minimum {
             if let Some(block) = physical::first_shared_block(path) {
                 if !self.shared.insert((meta.dev(), block)) {
@@ -251,7 +257,10 @@ mod physical {
             fileattr: 0,
             forkattr: libc::ATTR_CMNEXT_EXT_FLAGS,
         };
-        let mut reply = Reply { length: 0, flags: 0 };
+        let mut reply = Reply {
+            length: 0,
+            flags: 0,
+        };
         // SAFETY: `path` is a valid C string, `request` and `reply` are valid for the whole
         // call and the size passed is the size of `reply`.
         let status = unsafe {

@@ -44,7 +44,11 @@ pub fn remove_tree(path: &Path) -> Result<(), (PathBuf, io::Error)> {
 /// cleared on the file itself and the removal is tried again.
 fn remove_file(path: &Path, meta: &fs::Metadata) -> io::Result<()> {
     match fs::remove_file(path) {
-        Err(err) if cfg!(windows) && err.kind() == io::ErrorKind::PermissionDenied && meta.permissions().readonly() => {
+        Err(err)
+            if cfg!(windows)
+                && err.kind() == io::ErrorKind::PermissionDenied
+                && meta.permissions().readonly() =>
+        {
             let mut permissions = meta.permissions();
             #[allow(clippy::permissions_set_readonly_false)]
             permissions.set_readonly(false);

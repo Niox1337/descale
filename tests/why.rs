@@ -16,11 +16,18 @@ fn cargo_build(dir: &Path, rustflags: Option<&str>) {
         build.env("RUSTFLAGS", flags);
     }
     let output = build.output().unwrap();
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
 }
 
 fn descale(dir: &Path, args: &[&str]) -> Output {
-    command(env!("CARGO_BIN_EXE_descale"), dir).args(args).output().unwrap()
+    command(env!("CARGO_BIN_EXE_descale"), dir)
+        .args(args)
+        .output()
+        .unwrap()
 }
 
 #[test]
@@ -32,13 +39,19 @@ fn names_rustflags_that_differ_between_two_builds() {
     let once = descale(&repo, &["cache", "why", "--strict"]);
     assert_eq!(once.status.code(), Some(0));
     let once = String::from_utf8(once.stdout).unwrap();
-    assert!(once.starts_with("No package is compiled more than once in 1 worktree"), "{once}");
+    assert!(
+        once.starts_with("No package is compiled more than once in 1 worktree"),
+        "{once}"
+    );
 
     cargo_build(&repo, Some("--cfg descale_why"));
     let text = descale(&repo, &["cache", "why", "--strict"]);
     assert_eq!(text.status.code(), Some(2));
     let text = String::from_utf8(text.stdout).unwrap();
-    assert!(text.starts_with("2 packages are compiled more than once in 1 worktree"), "{text}");
+    assert!(
+        text.starts_with("2 packages are compiled more than once in 1 worktree"),
+        "{text}"
+    );
     assert!(text.contains("\n  dep  2 builds"), "{text}");
     assert!(text.contains("RUSTFLAGS: "), "{text}");
     assert!(text.contains("\"--cfg descale_why\""), "{text}");
@@ -54,7 +67,10 @@ fn names_rustflags_that_differ_between_two_builds() {
     let difference = &packages[0]["comparisons"][0]["differences"][0];
     assert_eq!(difference["field"], "rustflags");
     let values = [&difference["old"], &difference["new"]];
-    assert!(values.contains(&&serde_json::json!(["--cfg", "descale_why"])), "{difference}");
+    assert!(
+        values.contains(&&serde_json::json!(["--cfg", "descale_why"])),
+        "{difference}"
+    );
     assert!(values.contains(&&serde_json::json!([])), "{difference}");
 }
 

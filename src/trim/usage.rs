@@ -28,7 +28,10 @@ impl Usage {
     /// Adds what `other` uses.
     pub fn merge(&mut self, other: &Usage) {
         for (root, names) in &other.qualified {
-            self.qualified.entry(root.clone()).or_default().extend(names.iter().cloned());
+            self.qualified
+                .entry(root.clone())
+                .or_default()
+                .extend(names.iter().cloned());
         }
         self.members.extend(other.members.iter().cloned());
         self.macros.extend(other.macros.iter().cloned());
@@ -58,18 +61,31 @@ impl Usage {
         let mut globbed: Vec<String> = Vec::new();
         let mut i = 0;
         while i < tokens.len() {
+            #[allow(
+                clippy::single_match,
+                reason = "further token kinds are matched here when the scan grows"
+            )]
             match tokens.get(i) {
                 Some(Token::Ident(ident)) => {
                     self.idents.insert(ident.clone());
-                    if i > 0 && (tokens.is_punct(i - 1, '.') || (tokens.is_punct(i - 1, ':') && i > 1 && tokens.is_punct(i - 2, ':'))) {
+                    if i > 0
+                        && (tokens.is_punct(i - 1, '.')
+                            || (tokens.is_punct(i - 1, ':')
+                                && i > 1
+                                && tokens.is_punct(i - 2, ':')))
+                    {
                         self.members.insert(ident.clone());
                     }
                     if tokens.is_punct(i + 1, '!') && !tokens.is_punct(i + 2, '=') {
                         self.macros.insert(ident.clone());
                     }
-                    if ident == "use" || (ident == "crate" && i > 0 && tokens.is_ident(i - 1, "extern")) {
+                    if ident == "use"
+                        || (ident == "crate" && i > 0 && tokens.is_ident(i - 1, "extern"))
+                    {
                         let public = is_public(&tokens, i);
-                        let end = (i..tokens.len()).find(|&k| tokens.is_punct(k, ';')).unwrap_or(tokens.len());
+                        let end = (i..tokens.len())
+                            .find(|&k| tokens.is_punct(k, ';'))
+                            .unwrap_or(tokens.len());
                         let mut paths = Vec::new();
                         use_tree(&tokens, i + 1, end, &mut Vec::new(), &mut paths);
                         for path in paths {
@@ -89,7 +105,10 @@ impl Usage {
                         i = end;
                         continue;
                     }
-                    let start = !(i >= 2 && tokens.is_punct(i - 1, ':') && tokens.is_punct(i - 2, ':') && i >= 3
+                    let start = !(i >= 2
+                        && tokens.is_punct(i - 1, ':')
+                        && tokens.is_punct(i - 2, ':')
+                        && i >= 3
                         && (tokens.ident(i - 3).is_some() || tokens.is_punct(i - 3, '>')));
                     if start && tokens.is_punct(i + 1, ':') && tokens.is_punct(i + 2, ':') {
                         let (segments, end) = path_at(&tokens, i);
@@ -115,9 +134,16 @@ impl Usage {
         }
         if !globbed.is_empty() {
             // A glob import can bring any name of the file into scope from those modules.
-            let all: Vec<String> = tokens.tokens.iter().filter_map(|token| token.ident().map(str::to_owned)).collect();
+            let all: Vec<String> = tokens
+                .tokens
+                .iter()
+                .filter_map(|token| token.ident().map(str::to_owned))
+                .collect();
             for root in globbed {
-                self.qualified.entry(root).or_default().extend(all.iter().cloned());
+                self.qualified
+                    .entry(root)
+                    .or_default()
+                    .extend(all.iter().cloned());
             }
         }
     }
@@ -149,12 +175,16 @@ fn package_files(root: &Path) -> Vec<PathBuf> {
     let mut files = Vec::new();
     let mut pending = vec![root.to_path_buf()];
     while let Some(dir) = pending.pop() {
-        let Ok(entries) = fs::read_dir(&dir) else { continue };
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
         for entry in entries.flatten() {
             let path = entry.path();
             let name = entry.file_name();
             let name = name.to_string_lossy();
-            let Ok(kind) = entry.file_type() else { continue };
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
             if kind.is_dir() {
                 let nested = path.join("Cargo.toml").is_file();
                 if !name.starts_with('.') && name != "target" && !nested {
@@ -190,23 +220,30 @@ pub(super) struct UsePath {
 }
 
 /// Expands the `use` tree in `start..end` into separate paths.
-pub(super) fn use_tree(tokens: &Tokens, start: usize, end: usize, prefix: &mut Vec<String>, out: &mut Vec<UsePath>) {
+pub(super) fn use_tree(
+    tokens: &Tokens,
+    start: usize,
+    end: usize,
+    prefix: &mut Vec<String>,
+    out: &mut Vec<UsePath>,
+) {
     let depth = prefix.len();
     let mut i = start;
     let mut current: Option<UsePath> = None;
-    let finish = |current: &mut Option<UsePath>, prefix: &mut Vec<String>, out: &mut Vec<UsePath>| {
-        if let Some(mut path) = current.take() {
-            if path.segments.is_empty() && path.alias.is_none() && !path.glob {
-                prefix.truncate(depth);
-                return;
+    let finish =
+        |current: &mut Option<UsePath>, prefix: &mut Vec<String>, out: &mut Vec<UsePath>| {
+            if let Some(mut path) = current.take() {
+                if path.segments.is_empty() && path.alias.is_none() && !path.glob {
+                    prefix.truncate(depth);
+                    return;
+                }
+                let mut segments = prefix.clone();
+                segments.append(&mut path.segments);
+                path.segments = segments;
+                out.push(path);
             }
-            let mut segments = prefix.clone();
-            segments.append(&mut path.segments);
-            path.segments = segments;
-            out.push(path);
-        }
-        prefix.truncate(depth);
-    };
+            prefix.truncate(depth);
+        };
     while i < end {
         match tokens.get(i) {
             Some(Token::Ident(word)) if word == "as" => {
@@ -231,7 +268,11 @@ pub(super) fn use_tree(tokens: &Tokens, start: usize, end: usize, prefix: &mut V
                 }
                 // The prefix itself is also a path, which records the crate even for `use a::{}`.
                 if inner_prefix.len() > depth {
-                    out.push(UsePath { segments: inner_prefix.clone(), alias: None, glob: false });
+                    out.push(UsePath {
+                        segments: inner_prefix.clone(),
+                        alias: None,
+                        glob: false,
+                    });
                 }
                 use_tree(tokens, i + 1, close, &mut inner_prefix, out);
                 i = close + 1;
@@ -303,7 +344,15 @@ mod tests {
             "#,
         );
         let tokio = usage.inside("tokio");
-        for name in ["net", "TcpListener", "io", "AsyncReadExt", "main", "spawn", "select"] {
+        for name in [
+            "net",
+            "TcpListener",
+            "io",
+            "AsyncReadExt",
+            "main",
+            "spawn",
+            "select",
+        ] {
             assert!(tokio.contains(name), "{name} missing from {tokio:?}");
         }
         assert!(!tokio.contains("time"));

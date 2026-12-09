@@ -12,7 +12,10 @@ use crate::error::Error;
 /// A closed pipe ends the output quietly.
 pub fn print(text: &str) -> Result<(), Error> {
     let mut stdout = anstream::stdout().lock();
-    match stdout.write_all(text.as_bytes()).and_then(|()| stdout.flush()) {
+    match stdout
+        .write_all(text.as_bytes())
+        .and_then(|()| stdout.flush())
+    {
         Err(source) if source.kind() != io::ErrorKind::BrokenPipe => Err(Error::Io {
             context: "failed to write to standard output".to_owned(),
             source,
@@ -73,9 +76,17 @@ pub fn table<R: AsRef<[String]>>(
         }
         line.trim_end().to_owned()
     };
-    let _ = writeln!(out, "{}", styles.paint(styles.dim, &line(&mut header.iter().copied())));
+    let _ = writeln!(
+        out,
+        "{}",
+        styles.paint(styles.dim, &line(&mut header.iter().copied()))
+    );
     for row in rows {
-        let _ = writeln!(out, "{}", line(&mut (0..columns).map(|index| cell(row, index))));
+        let _ = writeln!(
+            out,
+            "{}",
+            line(&mut (0..columns).map(|index| cell(row, index)))
+        );
     }
 }
 
@@ -85,7 +96,11 @@ pub fn table_width<R: AsRef<[String]>>(header: &[&str], rows: &[R]) -> usize {
         .map(|index| {
             let widest = rows
                 .iter()
-                .map(|row| row.as_ref().get(index).map_or(0, |cell| display_width(cell)))
+                .map(|row| {
+                    row.as_ref()
+                        .get(index)
+                        .map_or(0, |cell| display_width(cell))
+                })
                 .max()
                 .unwrap_or(0);
             2 + widest.max(display_width(header[index]))
@@ -204,7 +219,6 @@ impl Styles {
         format!("{style}{text}{style:#}")
     }
 }
-
 
 #[cfg(test)]
 mod tests {

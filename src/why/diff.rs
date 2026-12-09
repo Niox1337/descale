@@ -86,7 +86,8 @@ impl Unit {
     /// Tests, benches and examples, which only `cargo test`, `cargo bench` or `--all-targets`
     /// builds.
     fn is_dev_target(&self) -> bool {
-        matches!(self.kind(), Kind::Test | Kind::Bench) || self.fingerprint.label.starts_with("example-")
+        matches!(self.kind(), Kind::Test | Kind::Bench)
+            || self.fingerprint.label.starts_with("example-")
     }
 }
 
@@ -125,7 +126,9 @@ impl Scope<'_> {
     /// the host like the bare profile directory.
     fn group_location(&self, location: &str) -> String {
         match triple(location) {
-            Some(triple) if self.is_host(triple) => host_location(location).unwrap_or_else(|| location.to_owned()),
+            Some(triple) if self.is_host(triple) => {
+                host_location(location).unwrap_or_else(|| location.to_owned())
+            }
             _ => location.to_owned(),
         }
     }
@@ -442,7 +445,10 @@ impl<'a> Resolver<'a> {
         let mut index: HashMap<&'a str, HashMap<u64, usize>> = HashMap::new();
         for (position, unit) in units.iter().enumerate() {
             if let Some(number) = unit.fingerprint.number {
-                index.entry(unit.location.as_str()).or_default().insert(number, position);
+                index
+                    .entry(unit.location.as_str())
+                    .or_default()
+                    .insert(number, position);
             }
         }
         Resolver { index }
@@ -450,7 +456,12 @@ impl<'a> Resolver<'a> {
 
     /// The unit with fingerprint number `number` that a unit in `location` refers to.
     fn resolve(&self, location: &str, number: u64) -> Option<usize> {
-        let find = |location: &str| self.index.get(location).and_then(|numbers| numbers.get(&number)).copied();
+        let find = |location: &str| {
+            self.index
+                .get(location)
+                .and_then(|numbers| numbers.get(&number))
+                .copied()
+        };
         find(location).or_else(|| find(&host_location(location)?))
     }
 }
@@ -468,7 +479,9 @@ pub fn settle_actions(units: &mut [Unit]) {
                         .fingerprint
                         .deps()
                         .iter()
-                        .filter_map(|dep| dep.number.and_then(|n| resolver.resolve(&unit.location, n)))
+                        .filter_map(|dep| {
+                            dep.number.and_then(|n| resolver.resolve(&unit.location, n))
+                        })
                         .any(|dependency| units[dependency].action == Action::Clippy)
             })
             .collect()
@@ -522,14 +535,23 @@ pub fn analyze(units: &[Unit], scope: &Scope<'_>) -> Findings {
     let mut groups: BTreeMap<GroupKey, BTreeMap<String, Vec<usize>>> = BTreeMap::new();
     for &index in &complete {
         let unit = &units[index];
-        let source = unit.fingerprint.field("path").map(Value::to_string).unwrap_or_default();
+        let source = unit
+            .fingerprint
+            .field("path")
+            .map(Value::to_string)
+            .unwrap_or_default();
         let key = (
             normalize(&unit.package),
             scope.group_location(&unit.location),
             unit.fingerprint.label.clone(),
             unit.action,
         );
-        groups.entry(key).or_default().entry(source).or_default().push(index);
+        groups
+            .entry(key)
+            .or_default()
+            .entry(source)
+            .or_default()
+            .push(index);
     }
 
     let mut other_sources: BTreeMap<String, OtherSource> = BTreeMap::new();
@@ -542,16 +564,24 @@ pub fn analyze(units: &[Unit], scope: &Scope<'_>) -> Findings {
                 .flatten()
                 .copied()
                 .min_by(|&a, &b| newest_first(units, a, b))
-                .map(|index| units[index].fingerprint.field("path").map(Value::to_string).unwrap_or_default());
+                .map(|index| {
+                    units[index]
+                        .fingerprint
+                        .field("path")
+                        .map(Value::to_string)
+                        .unwrap_or_default()
+                });
             for (source, members) in &sources {
                 if Some(source) == newest.as_ref() {
                     continue;
                 }
-                let entry = other_sources.entry(name.clone()).or_insert_with(|| OtherSource {
-                    package: units[members[0]].package.clone(),
-                    units: 0,
-                    bytes: 0,
-                });
+                let entry = other_sources
+                    .entry(name.clone())
+                    .or_insert_with(|| OtherSource {
+                        package: units[members[0]].package.clone(),
+                        units: 0,
+                        bytes: 0,
+                    });
                 entry.units += members.len();
                 entry.bytes += members.iter().map(|&index| units[index].bytes).sum::<u64>();
             }
@@ -606,14 +636,16 @@ pub fn analyze(units: &[Unit], scope: &Scope<'_>) -> Findings {
             if comparisons.is_empty() {
                 continue;
             }
-            let entry = packages.entry(name.clone()).or_insert_with(|| PackageFinding {
-                name: units[reference].package.clone(),
-                wasted: 0,
-                variants: Vec::new(),
-                comparisons: Vec::new(),
-                differences: Vec::new(),
-                env: Vec::new(),
-            });
+            let entry = packages
+                .entry(name.clone())
+                .or_insert_with(|| PackageFinding {
+                    name: units[reference].package.clone(),
+                    wasted: 0,
+                    variants: Vec::new(),
+                    comparisons: Vec::new(),
+                    differences: Vec::new(),
+                    env: Vec::new(),
+                });
             entry.variants.push(reference);
             for comparison in comparisons {
                 entry.wasted += units[comparison.other].bytes;
@@ -682,7 +714,11 @@ fn reruns(units: &[Unit], complete: &[usize], scope: &Scope<'_>) -> Vec<Rerun> {
         if unit.kind() != Kind::BuildScriptRun || unit.in_analyzer_dir() {
             continue;
         }
-        let platform = unit.fingerprint.field("compile_kind").map(Value::to_string).unwrap_or_default();
+        let platform = unit
+            .fingerprint
+            .field("compile_kind")
+            .map(Value::to_string)
+            .unwrap_or_default();
         let key = (normalize(&unit.package), unit.location.clone(), platform);
         let entry = newest.entry(key).or_insert(index);
         if newest_first(units, index, *entry).is_lt() {
@@ -701,7 +737,11 @@ fn reruns(units: &[Unit], complete: &[usize], scope: &Scope<'_>) -> Vec<Rerun> {
             let set_by_rustup = var.starts_with("RUSTUP_") || var == "CARGO_HOME";
             if current == recorded
                 || (set_by_rustup && current.is_none())
-                || set_by_rustup_proxy(recorded.as_deref(), current.as_deref(), toolchains.as_deref())
+                || set_by_rustup_proxy(
+                    recorded.as_deref(),
+                    current.as_deref(),
+                    toolchains.as_deref(),
+                )
             {
                 continue;
             }
@@ -723,12 +763,19 @@ fn rustup_toolchains(scope: &Scope<'_>) -> Option<String> {
         let home = (scope.env)("HOME").or_else(|| (scope.env)("USERPROFILE"))?;
         Some(format!("{home}/.rustup"))
     })?;
-    Some(format!("{}/toolchains/", home.trim_end_matches(['/', '\\'])))
+    Some(format!(
+        "{}/toolchains/",
+        home.trim_end_matches(['/', '\\'])
+    ))
 }
 
 /// Whether `recorded` is a library search path the rustup proxy put in front of `current`,
 /// as it does for `DYLD_FALLBACK_LIBRARY_PATH`, `LD_LIBRARY_PATH` or `PATH`.
-fn set_by_rustup_proxy(recorded: Option<&str>, current: Option<&str>, toolchains: Option<&str>) -> bool {
+fn set_by_rustup_proxy(
+    recorded: Option<&str>,
+    current: Option<&str>,
+    toolchains: Option<&str>,
+) -> bool {
     let (Some(recorded), Some(toolchains)) = (recorded, toolchains) else {
         return false;
     };
@@ -821,7 +868,10 @@ impl<'a> Differ<'a> {
                     units[dependent].kind() == Kind::BuildScript
                         || build_time[dependent]
                         || (units[unit].action == Action::Build
-                            && matches!(units[dependent].action, Action::Check | Action::Clippy | Action::Doc))
+                            && matches!(
+                                units[dependent].action,
+                                Action::Check | Action::Clippy | Action::Doc
+                            ))
                 });
                 if only_build_time {
                     build_time[unit] = true;
@@ -843,11 +893,16 @@ impl<'a> Differ<'a> {
             .iter()
             .enumerate()
             .map(|(index, unit)| {
-                let fields = (unit.fingerprint.field("rustc"), unit.fingerprint.field("profile"));
+                let fields = (
+                    unit.fingerprint.field("rustc"),
+                    unit.fingerprint.field("profile"),
+                );
                 let same_profile_as_scripts = match fields {
-                    (Some(rustc), Some(profile)) => {
-                        script_profiles.contains(&(unit.location.as_str(), rustc.to_string(), profile.to_string()))
-                    }
+                    (Some(rustc), Some(profile)) => script_profiles.contains(&(
+                        unit.location.as_str(),
+                        rustc.to_string(),
+                        profile.to_string(),
+                    )),
                     _ => false,
                 };
                 unit.kind() != Kind::BuildScript && (build_time[index] || same_profile_as_scripts)
@@ -893,7 +948,10 @@ impl<'a> Differ<'a> {
                 if dev_only[unit] || dependents[unit].is_empty() {
                     continue;
                 }
-                if dependents[unit].iter().all(|&dependent| dev_only[dependent]) {
+                if dependents[unit]
+                    .iter()
+                    .all(|&dependent| dev_only[dependent])
+                {
                     dev_only[unit] = true;
                     changed = true;
                 }
@@ -942,12 +1000,14 @@ impl<'a> Differ<'a> {
                         ));
                     }
                 }
-                let has = |found: &[Difference], field: Field| found.iter().any(|d| d.field == field);
+                let has =
+                    |found: &[Difference], field: Field| found.iter().any(|d| d.field == field);
                 let compiler = has(&found, Field::Rustc);
                 let source = has(&found, Field::Path);
                 if compiler || source {
                     found.retain(|d| {
-                        !d.field.follows_compiler_or_source() && !(source && d.field == Field::DeclaredFeatures)
+                        !d.field.follows_compiler_or_source()
+                            && !(source && d.field == Field::DeclaredFeatures)
                     });
                 }
                 if has(&found, Field::CompileKind) {
@@ -965,7 +1025,9 @@ impl<'a> Differ<'a> {
                         } else if proc_macro || build_override {
                             difference.field = Field::BuildOverride;
                         }
-                    } else if difference.field == Field::Features && self.dev_only[a] != self.dev_only[b] {
+                    } else if difference.field == Field::Features
+                        && self.dev_only[a] != self.dev_only[b]
+                    {
                         difference.field = Field::DevFeatures;
                     }
                 }
@@ -973,7 +1035,12 @@ impl<'a> Differ<'a> {
                     found = self.dependency_differences(a, b, depth);
                 }
             }
-            _ => found.push(Difference::new(Field::Unknown, Value::Null, Value::Null, kind)),
+            _ => found.push(Difference::new(
+                Field::Unknown,
+                Value::Null,
+                Value::Null,
+                kind,
+            )),
         }
         let (first, second) = (&self.units[a], &self.units[b]);
         if found.is_empty() {
@@ -985,7 +1052,12 @@ impl<'a> Differ<'a> {
                     kind,
                 ));
             } else {
-                found.push(Difference::new(Field::Unknown, Value::Null, Value::Null, kind));
+                found.push(Difference::new(
+                    Field::Unknown,
+                    Value::Null,
+                    Value::Null,
+                    kind,
+                ));
             }
         }
         let found = Rc::new(deduplicate(found));
@@ -998,7 +1070,9 @@ impl<'a> Differ<'a> {
         let by_name = |list: &[Resolved]| {
             let mut map: BTreeMap<String, Vec<Resolved>> = BTreeMap::new();
             for entry in list {
-                map.entry(entry.0.name.clone()).or_default().push(entry.clone());
+                map.entry(entry.0.name.clone())
+                    .or_default()
+                    .push(entry.clone());
             }
             map
         };
@@ -1012,12 +1086,17 @@ impl<'a> Differ<'a> {
         for name in names {
             let mut before = old.remove(&name).unwrap_or_default();
             let mut after = new.remove(&name).unwrap_or_default();
-            before.retain(|entry| match after.iter().position(|other| other.0.number == entry.0.number) {
-                Some(position) => {
-                    after.remove(position);
-                    false
+            before.retain(|entry| {
+                match after
+                    .iter()
+                    .position(|other| other.0.number == entry.0.number)
+                {
+                    Some(position) => {
+                        after.remove(position);
+                        false
+                    }
+                    None => true,
                 }
-                None => true,
             });
             if before.is_empty() && after.is_empty() {
                 continue;
@@ -1028,13 +1107,19 @@ impl<'a> Differ<'a> {
                     let label = &units[left].fingerprint.label;
                     after
                         .iter()
-                        .position(|(_, right)| right.is_some_and(|right| units[right].fingerprint.label == *label))
+                        .position(|(_, right)| {
+                            right.is_some_and(|right| units[right].fingerprint.label == *label)
+                        })
                         .map(|position| (left, position))
                 });
                 match partner {
                     Some((left, position)) => {
                         let right = after.remove(position).1.unwrap_or(left);
-                        let step = if name == BUILD_SCRIPT { name.clone() } else { units[left].package.clone() };
+                        let step = if name == BUILD_SCRIPT {
+                            name.clone()
+                        } else {
+                            units[left].package.clone()
+                        };
                         for difference in self.diff(left, right, depth + 1).iter() {
                             let mut difference = difference.clone();
                             difference.via.insert(0, step.clone());
@@ -1054,7 +1139,10 @@ impl<'a> Differ<'a> {
                     .and_then(|entry| entry.0.number)
                     .map_or(Value::Null, Value::from)
             };
-            let unresolved = left_over.iter().chain(&after).any(|entry| entry.1.is_none());
+            let unresolved = left_over
+                .iter()
+                .chain(&after)
+                .any(|entry| entry.1.is_none());
             let same_package = left_over
                 .iter()
                 .any(|x| x.0.package.is_some() && after.iter().any(|y| y.0.package == x.0.package));
@@ -1092,7 +1180,10 @@ fn env_changes(old: &Fingerprint, new: &Fingerprint) -> Vec<EnvChange> {
     names
         .into_iter()
         .filter_map(|name| {
-            let (x, y) = (before.get(name).cloned().flatten(), after.get(name).cloned().flatten());
+            let (x, y) = (
+                before.get(name).cloned().flatten(),
+                after.get(name).cloned().flatten(),
+            );
             (x != y).then(|| EnvChange {
                 var: name.clone(),
                 old: x,
@@ -1129,7 +1220,15 @@ pub(crate) mod tests {
     const ITOA_NEW: &str = r#"{"rustc":13383937098559836816,"features":"[]","declared_features":"[\"no-panic\"]","target":6756807492804381655,"profile":9469513639638652478,"path":8779532851364826211,"deps":[],"local":[{"CheckDepInfo":{"dep_info":"debug/build/itoa/f0b74617a5b8bcb9/fingerprint/dep-lib-itoa","fingerprint":"mtime"}}],"rustflags":[],"config":9396254390672932401,"compile_kind":0}"#;
     const HOST: &str = "aarch64-apple-darwin";
 
-    pub(crate) fn unit(package: &str, hash: &str, location: &str, bytes: u64, label: &str, json: &str, number: &str) -> Unit {
+    pub(crate) fn unit(
+        package: &str,
+        hash: &str,
+        location: &str,
+        bytes: u64,
+        label: &str,
+        json: &str,
+        number: &str,
+    ) -> Unit {
         Unit {
             package: package.to_owned(),
             hash: hash.to_owned(),
@@ -1150,7 +1249,10 @@ pub(crate) mod tests {
         None
     }
 
-    pub(crate) fn scope<'a>(package: Option<&'a str>, env: &'a dyn Fn(&str) -> Option<String>) -> Scope<'a> {
+    pub(crate) fn scope<'a>(
+        package: Option<&'a str>,
+        env: &'a dyn Fn(&str) -> Option<String>,
+    ) -> Scope<'a> {
         Scope {
             package,
             host: Some(HOST),
@@ -1163,19 +1265,67 @@ pub(crate) mod tests {
     }
 
     fn fields(findings: &Findings, package: &str) -> Vec<Field> {
-        let finding = findings.packages.iter().find(|f| f.name == package).unwrap();
-        finding.differences.iter().map(|d| d.field.clone()).collect()
+        let finding = findings
+            .packages
+            .iter()
+            .find(|f| f.name == package)
+            .unwrap();
+        finding
+            .differences
+            .iter()
+            .map(|d| d.field.clone())
+            .collect()
     }
 
     /// Units of the workspace described above with the fingerprint numbers Cargo wrote.
     /// The build script dependencies of `dep` are left out.
     pub(crate) fn workspace() -> Vec<Unit> {
         let mut units = vec![
-            unit("dep", "615fedeec1e9b43b", "debug", 400, "lib-dep", DEP_X, "003f3dbc351db7fb"),
-            unit("dep", "48b6a0766b8afa1c", "debug", 300, "lib-dep", DEP_XY, "31deeecf5d4cf80b"),
-            unit("dep", "b1c563044e0c7f76", "debug", 200, "lib-dep", DEP_CFG, "b281aca9eaaaad2c"),
-            unit("a", "89ad837227dde72e", "debug", 90, "lib-a", A_ON_X, "1111111111111111"),
-            unit("a", "dabcafd256170f23", "debug", 80, "lib-a", A_ON_XY, "2222222222222222"),
+            unit(
+                "dep",
+                "615fedeec1e9b43b",
+                "debug",
+                400,
+                "lib-dep",
+                DEP_X,
+                "003f3dbc351db7fb",
+            ),
+            unit(
+                "dep",
+                "48b6a0766b8afa1c",
+                "debug",
+                300,
+                "lib-dep",
+                DEP_XY,
+                "31deeecf5d4cf80b",
+            ),
+            unit(
+                "dep",
+                "b1c563044e0c7f76",
+                "debug",
+                200,
+                "lib-dep",
+                DEP_CFG,
+                "b281aca9eaaaad2c",
+            ),
+            unit(
+                "a",
+                "89ad837227dde72e",
+                "debug",
+                90,
+                "lib-a",
+                A_ON_X,
+                "1111111111111111",
+            ),
+            unit(
+                "a",
+                "dabcafd256170f23",
+                "debug",
+                80,
+                "lib-a",
+                A_ON_XY,
+                "2222222222222222",
+            ),
         ];
         for unit in &mut units[..3] {
             unit.fingerprint.fields.as_mut().unwrap().remove("deps");
@@ -1191,8 +1341,14 @@ pub(crate) mod tests {
         assert_eq!(dep.name, "dep");
         assert_eq!(dep.wasted, 500);
         assert_eq!(dep.variants.len(), 3);
-        assert_eq!(fields(&findings, "dep"), [Field::Features, Field::Rustflags]);
-        assert_eq!(dep.differences[0].new, Value::from("[\"default\", \"std\", \"x\", \"y\"]"));
+        assert_eq!(
+            fields(&findings, "dep"),
+            [Field::Features, Field::Rustflags]
+        );
+        assert_eq!(
+            dep.differences[0].new,
+            Value::from("[\"default\", \"std\", \"x\", \"y\"]")
+        );
         assert_eq!(dep.differences[1].new, serde_json::json!(["--cfg", "foo"]));
         assert_eq!(dep.comparisons.len(), 2);
         assert_eq!(dep.comparisons[0].reference, 0);
@@ -1202,7 +1358,11 @@ pub(crate) mod tests {
     #[test]
     fn follows_dependencies_to_the_root_cause() {
         let findings = run(&workspace(), None);
-        let a = findings.packages.iter().find(|finding| finding.name == "a").unwrap();
+        let a = findings
+            .packages
+            .iter()
+            .find(|finding| finding.name == "a")
+            .unwrap();
         assert_eq!(a.wasted, 80);
         assert_eq!(a.differences.len(), 1);
         assert_eq!(a.differences[0].field, Field::Features);
@@ -1224,19 +1384,49 @@ pub(crate) mod tests {
         let mut units = workspace();
         units.remove(1);
         let findings = run(&units, Some("a"));
-        assert_eq!(fields(&findings, "a"), [Field::RebuiltDependency("dep".to_owned())]);
+        assert_eq!(
+            fields(&findings, "a"),
+            [Field::RebuiltDependency("dep".to_owned())]
+        );
     }
 
     #[test]
     fn reports_builds_whose_dependency_was_removed_as_left_over() {
         // The copy of `mid` built against itoa 1.0.10 remains after that itoa build was removed.
         let units = vec![
-            unit("itoa", "f0b74617a5b8bcb9", "debug", 30, "lib-itoa", ITOA_NEW, "0200000000000000"),
-            unit("mid", "5555555555555555", "debug", 10, "lib-mid", r#"{"deps":[[1,"itoa",false,1]]}"#, "0300000000000000"),
-            unit("mid", "6666666666666666", "debug", 10, "lib-mid", r#"{"deps":[[2,"itoa",false,2]]}"#, "0400000000000000"),
+            unit(
+                "itoa",
+                "f0b74617a5b8bcb9",
+                "debug",
+                30,
+                "lib-itoa",
+                ITOA_NEW,
+                "0200000000000000",
+            ),
+            unit(
+                "mid",
+                "5555555555555555",
+                "debug",
+                10,
+                "lib-mid",
+                r#"{"deps":[[1,"itoa",false,1]]}"#,
+                "0300000000000000",
+            ),
+            unit(
+                "mid",
+                "6666666666666666",
+                "debug",
+                10,
+                "lib-mid",
+                r#"{"deps":[[2,"itoa",false,2]]}"#,
+                "0400000000000000",
+            ),
         ];
         let findings = run(&units, None);
-        assert_eq!(fields(&findings, "mid"), [Field::RemovedDependency("itoa".to_owned())]);
+        assert_eq!(
+            fields(&findings, "mid"),
+            [Field::RemovedDependency("itoa".to_owned())]
+        );
         assert_eq!(findings.packages[0].comparisons[0].primary, Cause::LeftOver);
     }
 
@@ -1291,11 +1481,51 @@ pub(crate) mod tests {
         // The proc macro and its user exist in `debug` and in `rust-analyzer/debug` with the same
         // fingerprint numbers. Only the copy in `debug` is used by a check unit there.
         let mut units = vec![
-            unit("m", "9cc4abf82aa4e72a", "debug", 50, "lib-m", M_HOST, "0100000000000000"),
-            unit("m", "209c37753383518c", "debug", 70, "lib-m", M_MEMBER, "0200000000000000"),
-            unit("a", "3333333333333333", "debug", 10, "lib-a", r#"{"deps":[[0,"m",false,1]]}"#, "0300000000000000"),
-            unit("m", "9cc4abf82aa4e72a", "rust-analyzer/debug", 50, "lib-m", M_HOST, "0100000000000000"),
-            unit("a", "4444444444444444", "rust-analyzer/debug", 10, "lib-a", r#"{"deps":[]}"#, "0400000000000000"),
+            unit(
+                "m",
+                "9cc4abf82aa4e72a",
+                "debug",
+                50,
+                "lib-m",
+                M_HOST,
+                "0100000000000000",
+            ),
+            unit(
+                "m",
+                "209c37753383518c",
+                "debug",
+                70,
+                "lib-m",
+                M_MEMBER,
+                "0200000000000000",
+            ),
+            unit(
+                "a",
+                "3333333333333333",
+                "debug",
+                10,
+                "lib-a",
+                r#"{"deps":[[0,"m",false,1]]}"#,
+                "0300000000000000",
+            ),
+            unit(
+                "m",
+                "9cc4abf82aa4e72a",
+                "rust-analyzer/debug",
+                50,
+                "lib-m",
+                M_HOST,
+                "0100000000000000",
+            ),
+            unit(
+                "a",
+                "4444444444444444",
+                "rust-analyzer/debug",
+                10,
+                "lib-a",
+                r#"{"deps":[]}"#,
+                "0400000000000000",
+            ),
         ];
         units[2].action = Action::Check;
         let findings = run(&units, Some("m"));
@@ -1310,10 +1540,42 @@ pub(crate) mod tests {
         let checked = r#"{"profile":1,"deps":[[0,"m",false,1]]}"#;
         let crossed = r#"{"profile":1,"compile_kind":7,"deps":[[0,"m",false,2]]}"#;
         let mut units = vec![
-            unit("m", "1111111111111111", "debug", 50, "lib-m", r#"{"profile":5,"deps":[]}"#, "0100000000000000"),
-            unit("m", "2222222222222222", "debug", 40, "lib-m", r#"{"profile":6,"deps":[]}"#, "0200000000000000"),
-            unit("a", "3333333333333333", "debug", 10, "lib-a", checked, "0300000000000000"),
-            unit("a", "4444444444444444", "wasm32-unknown-unknown/debug", 10, "lib-a", crossed, "0400000000000000"),
+            unit(
+                "m",
+                "1111111111111111",
+                "debug",
+                50,
+                "lib-m",
+                r#"{"profile":5,"deps":[]}"#,
+                "0100000000000000",
+            ),
+            unit(
+                "m",
+                "2222222222222222",
+                "debug",
+                40,
+                "lib-m",
+                r#"{"profile":6,"deps":[]}"#,
+                "0200000000000000",
+            ),
+            unit(
+                "a",
+                "3333333333333333",
+                "debug",
+                10,
+                "lib-a",
+                checked,
+                "0300000000000000",
+            ),
+            unit(
+                "a",
+                "4444444444444444",
+                "wasm32-unknown-unknown/debug",
+                10,
+                "lib-a",
+                crossed,
+                "0400000000000000",
+            ),
         ];
         for unit in &mut units[..2] {
             unit.proc_macro = true;
@@ -1323,7 +1585,10 @@ pub(crate) mod tests {
         }
         let findings = run(&units, None);
         assert!(findings.packages.is_empty(), "{:?}", findings.packages);
-        assert_eq!(findings.modes.get("wasm32-unknown-unknown"), Some(&(40 + 10)));
+        assert_eq!(
+            findings.modes.get("wasm32-unknown-unknown"),
+            Some(&(40 + 10))
+        );
 
         // With the host triple the second copy is a real duplicate of the platform choice.
         units[3].location = format!("{HOST}/debug");
@@ -1335,8 +1600,24 @@ pub(crate) mod tests {
     #[test]
     fn calls_a_proc_macro_built_for_the_host_build_override() {
         let mut units = vec![
-            unit("m", "209c37753383518c", "debug", 70, "lib-m", M_MEMBER, "0200000000000000"),
-            unit("m", "9cc4abf82aa4e72a", "debug", 50, "lib-m", M_HOST, "0100000000000000"),
+            unit(
+                "m",
+                "209c37753383518c",
+                "debug",
+                70,
+                "lib-m",
+                M_MEMBER,
+                "0200000000000000",
+            ),
+            unit(
+                "m",
+                "9cc4abf82aa4e72a",
+                "debug",
+                50,
+                "lib-m",
+                M_HOST,
+                "0100000000000000",
+            ),
         ];
         for unit in &mut units {
             unit.proc_macro = true;
@@ -1347,10 +1628,42 @@ pub(crate) mod tests {
     #[test]
     fn recognizes_copies_compiled_only_for_build_scripts() {
         let units = vec![
-            unit("d", "1111111111111111", "debug", 50, "lib-d", r#"{"profile":5964164100107276443,"deps":[]}"#, "0100000000000000"),
-            unit("d", "2222222222222222", "debug", 40, "lib-d", r#"{"profile":5693692933783534177,"deps":[]}"#, "0200000000000000"),
-            unit("c", "3333333333333333", "debug", 10, "build-script-build-script-build", r#"{"deps":[[0,"d",false,2]]}"#, "0300000000000000"),
-            unit("c", "4444444444444444", "debug", 10, "lib-c", r#"{"deps":[[0,"d",false,1]]}"#, "0400000000000000"),
+            unit(
+                "d",
+                "1111111111111111",
+                "debug",
+                50,
+                "lib-d",
+                r#"{"profile":5964164100107276443,"deps":[]}"#,
+                "0100000000000000",
+            ),
+            unit(
+                "d",
+                "2222222222222222",
+                "debug",
+                40,
+                "lib-d",
+                r#"{"profile":5693692933783534177,"deps":[]}"#,
+                "0200000000000000",
+            ),
+            unit(
+                "c",
+                "3333333333333333",
+                "debug",
+                10,
+                "build-script-build-script-build",
+                r#"{"deps":[[0,"d",false,2]]}"#,
+                "0300000000000000",
+            ),
+            unit(
+                "c",
+                "4444444444444444",
+                "debug",
+                10,
+                "lib-c",
+                r#"{"deps":[[0,"d",false,1]]}"#,
+                "0400000000000000",
+            ),
         ];
         assert_eq!(fields(&run(&units, Some("d")), "d"), [Field::BuildOverride]);
     }
@@ -1358,8 +1671,30 @@ pub(crate) mod tests {
     #[test]
     fn blames_older_copies_on_earlier_profile_settings() {
         let units = vec![
-            at(unit("x", "1111111111111111", "debug", 10, "lib-x", r#"{"profile":1}"#, "0100000000000000"), 100),
-            at(unit("x", "2222222222222222", "debug", 20, "lib-x", r#"{"profile":2}"#, "0200000000000000"), 200),
+            at(
+                unit(
+                    "x",
+                    "1111111111111111",
+                    "debug",
+                    10,
+                    "lib-x",
+                    r#"{"profile":1}"#,
+                    "0100000000000000",
+                ),
+                100,
+            ),
+            at(
+                unit(
+                    "x",
+                    "2222222222222222",
+                    "debug",
+                    20,
+                    "lib-x",
+                    r#"{"profile":2}"#,
+                    "0200000000000000",
+                ),
+                200,
+            ),
         ];
         let findings = run(&units, None);
         let x = &findings.packages[0];
@@ -1371,10 +1706,42 @@ pub(crate) mod tests {
     #[test]
     fn tells_features_only_tests_need() {
         let units = vec![
-            unit("t", "1111111111111111", "debug", 50, "lib-t", r#"{"features":"[]"}"#, "0100000000000000"),
-            unit("t", "2222222222222222", "debug", 40, "lib-t", r#"{"features":"[\"test-util\"]"}"#, "0200000000000000"),
-            unit("app", "3333333333333333", "debug", 10, "bin-app", r#"{"deps":[[0,"t",false,1]]}"#, "0300000000000000"),
-            unit("app", "4444444444444444", "debug", 10, "test-bin-app", r#"{"deps":[[0,"t",false,2]]}"#, "0400000000000000"),
+            unit(
+                "t",
+                "1111111111111111",
+                "debug",
+                50,
+                "lib-t",
+                r#"{"features":"[]"}"#,
+                "0100000000000000",
+            ),
+            unit(
+                "t",
+                "2222222222222222",
+                "debug",
+                40,
+                "lib-t",
+                r#"{"features":"[\"test-util\"]"}"#,
+                "0200000000000000",
+            ),
+            unit(
+                "app",
+                "3333333333333333",
+                "debug",
+                10,
+                "bin-app",
+                r#"{"deps":[[0,"t",false,1]]}"#,
+                "0300000000000000",
+            ),
+            unit(
+                "app",
+                "4444444444444444",
+                "debug",
+                10,
+                "test-bin-app",
+                r#"{"deps":[[0,"t",false,2]]}"#,
+                "0400000000000000",
+            ),
         ];
         assert_eq!(fields(&run(&units, Some("t")), "t"), [Field::DevFeatures]);
     }
@@ -1383,37 +1750,139 @@ pub(crate) mod tests {
     fn a_version_bump_is_a_source_change_only() {
         let newer_profile = ITOA_NEW.replace("9469513639638652478", "1");
         let units = vec![
-            unit("itoa", "c6eceebde712ab55", "debug", 30, "lib-itoa", ITOA_OLD, "0100000000000000"),
-            unit("itoa", "f0b74617a5b8bcb9", "debug", 35, "lib-itoa", &newer_profile, "0200000000000000"),
-            unit("mid", "5555555555555555", "debug", 10, "lib-mid", r#"{"deps":[[0,"itoa",false,1]]}"#, "0300000000000000"),
-            unit("mid", "6666666666666666", "debug", 10, "lib-mid", r#"{"deps":[[0,"itoa",false,2]]}"#, "0400000000000000"),
+            unit(
+                "itoa",
+                "c6eceebde712ab55",
+                "debug",
+                30,
+                "lib-itoa",
+                ITOA_OLD,
+                "0100000000000000",
+            ),
+            unit(
+                "itoa",
+                "f0b74617a5b8bcb9",
+                "debug",
+                35,
+                "lib-itoa",
+                &newer_profile,
+                "0200000000000000",
+            ),
+            unit(
+                "mid",
+                "5555555555555555",
+                "debug",
+                10,
+                "lib-mid",
+                r#"{"deps":[[0,"itoa",false,1]]}"#,
+                "0300000000000000",
+            ),
+            unit(
+                "mid",
+                "6666666666666666",
+                "debug",
+                10,
+                "lib-mid",
+                r#"{"deps":[[0,"itoa",false,2]]}"#,
+                "0400000000000000",
+            ),
         ];
         let findings = run(&units, None);
         assert_eq!(fields(&findings, "mid"), [Field::Path]);
         assert_eq!(findings.packages[0].differences[0].via, ["itoa"]);
         assert_eq!(findings.other_sources.len(), 1);
-        assert_eq!((findings.other_sources[0].units, findings.other_sources[0].bytes), (1, 30));
+        assert_eq!(
+            (
+                findings.other_sources[0].units,
+                findings.other_sources[0].bytes
+            ),
+            (1, 30)
+        );
     }
 
     #[test]
     fn an_optional_dependency_alone_changes_the_dependency_list() {
         let units = vec![
-            unit("x", "0000000000000000", "debug", 10, "lib-x", r#"{"deps":[]}"#, "0700000000000000"),
-            unit("a", "1111111111111111", "debug", 10, "lib-a", r#"{"deps":[[0,"x",false,7]]}"#, "0100000000000000"),
-            unit("a", "2222222222222222", "debug", 10, "lib-a", r#"{"deps":[]}"#, "0200000000000000"),
-            unit("b", "3333333333333333", "debug", 10, "lib-b", r#"{"features":"[\"x\"]","deps":[[0,"x",false,7]]}"#, "0300000000000000"),
-            unit("b", "4444444444444444", "debug", 10, "lib-b", r#"{"features":"[]","deps":[]}"#, "0400000000000000"),
+            unit(
+                "x",
+                "0000000000000000",
+                "debug",
+                10,
+                "lib-x",
+                r#"{"deps":[]}"#,
+                "0700000000000000",
+            ),
+            unit(
+                "a",
+                "1111111111111111",
+                "debug",
+                10,
+                "lib-a",
+                r#"{"deps":[[0,"x",false,7]]}"#,
+                "0100000000000000",
+            ),
+            unit(
+                "a",
+                "2222222222222222",
+                "debug",
+                10,
+                "lib-a",
+                r#"{"deps":[]}"#,
+                "0200000000000000",
+            ),
+            unit(
+                "b",
+                "3333333333333333",
+                "debug",
+                10,
+                "lib-b",
+                r#"{"features":"[\"x\"]","deps":[[0,"x",false,7]]}"#,
+                "0300000000000000",
+            ),
+            unit(
+                "b",
+                "4444444444444444",
+                "debug",
+                10,
+                "lib-b",
+                r#"{"features":"[]","deps":[]}"#,
+                "0400000000000000",
+            ),
         ];
         let findings = run(&units, None);
-        assert_eq!(findings.packages.iter().find(|f| f.name == "a").unwrap().causes(), [Cause::DependencyList]);
+        assert_eq!(
+            findings
+                .packages
+                .iter()
+                .find(|f| f.name == "a")
+                .unwrap()
+                .causes(),
+            [Cause::DependencyList]
+        );
         assert_eq!(fields(&findings, "b"), [Field::Features]);
     }
 
     #[test]
     fn reports_build_scripts_the_current_environment_reruns() {
         let units = vec![
-            unit("dep", "48cea5fa89aa8873", "debug", 10, "run-build-script-build-script-build", RUN_SET, "0101010101010101"),
-            unit("dep", "48cea5fa89aa8873", "rust-analyzer/debug", 10, "run-build-script-build-script-build", RUN_UNSET, "0101010101010101"),
+            unit(
+                "dep",
+                "48cea5fa89aa8873",
+                "debug",
+                10,
+                "run-build-script-build-script-build",
+                RUN_SET,
+                "0101010101010101",
+            ),
+            unit(
+                "dep",
+                "48cea5fa89aa8873",
+                "rust-analyzer/debug",
+                10,
+                "run-build-script-build-script-build",
+                RUN_UNSET,
+                "0101010101010101",
+            ),
         ];
         let findings = run(&units, None);
         assert_eq!(
@@ -1435,9 +1904,42 @@ pub(crate) mod tests {
     fn checks_only_the_newest_run_by_the_current_compiler() {
         let older_compiler = RUN_SET.replace("13383937098559836816", "5");
         let units = vec![
-            at(unit("dep", "1111111111111111", "debug", 10, "run-build-script-build-script-build", RUN_SET, "0101010101010101"), 100),
-            at(unit("dep", "2222222222222222", "debug", 10, "run-build-script-build-script-build", RUN_UNSET, "0202020202020202"), 200),
-            at(unit("old", "3333333333333333", "debug", 10, "run-build-script-build-script-build", &older_compiler, "0303030303030303"), 50),
+            at(
+                unit(
+                    "dep",
+                    "1111111111111111",
+                    "debug",
+                    10,
+                    "run-build-script-build-script-build",
+                    RUN_SET,
+                    "0101010101010101",
+                ),
+                100,
+            ),
+            at(
+                unit(
+                    "dep",
+                    "2222222222222222",
+                    "debug",
+                    10,
+                    "run-build-script-build-script-build",
+                    RUN_UNSET,
+                    "0202020202020202",
+                ),
+                200,
+            ),
+            at(
+                unit(
+                    "old",
+                    "3333333333333333",
+                    "debug",
+                    10,
+                    "run-build-script-build-script-build",
+                    &older_compiler,
+                    "0303030303030303",
+                ),
+                50,
+            ),
         ];
         assert!(run(&units, None).reruns.is_empty());
     }
@@ -1445,7 +1947,15 @@ pub(crate) mod tests {
     #[test]
     fn ignores_library_paths_the_rustup_proxy_adds() {
         let recorded = r#"{"rustc":1,"deps":[],"local":[{"RerunIfEnvChanged":{"var":"DYLD_FALLBACK_LIBRARY_PATH","val":"/h/.rustup/toolchains/stable/lib:/usr/lib"}}]}"#;
-        let units = vec![unit("dep", "1111111111111111", "debug", 10, "run-build-script-build-script-build", recorded, "0101010101010101")];
+        let units = vec![unit(
+            "dep",
+            "1111111111111111",
+            "debug",
+            10,
+            "run-build-script-build-script-build",
+            recorded,
+            "0101010101010101",
+        )];
         let home = |var: &str| (var == "HOME").then(|| "/h".to_owned());
         assert!(analyze(&units, &scope(None, &home)).reruns.is_empty());
         let other = |var: &str| match var {
@@ -1459,22 +1969,73 @@ pub(crate) mod tests {
     fn notes_environment_changes_between_copies_without_blaming_them() {
         let other_script = RUN_SET.replace("6389461414162983365", "5");
         let units = vec![
-            unit("dep", "1111111111111111", "debug", 10, "run-build-script-build-script-build", RUN_UNSET, "0101010101010101"),
-            unit("dep", "2222222222222222", "debug", 10, "run-build-script-build-script-build", &other_script, "0202020202020202"),
+            unit(
+                "dep",
+                "1111111111111111",
+                "debug",
+                10,
+                "run-build-script-build-script-build",
+                RUN_UNSET,
+                "0101010101010101",
+            ),
+            unit(
+                "dep",
+                "2222222222222222",
+                "debug",
+                10,
+                "run-build-script-build-script-build",
+                &other_script,
+                "0202020202020202",
+            ),
         ];
         let findings = analyze(&units, &scope(None, &|_: &str| Some("1".to_owned())));
         let dep = &findings.packages[0];
         assert_eq!(dep.env[0].var, "DEP_MODE");
-        assert_eq!(fields(&findings, "dep"), [Field::RebuiltDependency("build_script_build".to_owned())]);
+        assert_eq!(
+            fields(&findings, "dep"),
+            [Field::RebuiltDependency("build_script_build".to_owned())]
+        );
     }
 
     #[test]
     fn leaves_incomplete_units_out_and_counts_them() {
         let mut units = vec![
-            unit("x", "1111111111111111", "debug", 10, "lib-x", DEP_X, "0101010101010101"),
-            unit("x", "2222222222222222", "debug", 20, "lib-x", "{broken", "0202020202020202"),
-            unit("x", "3333333333333333", "debug", 30, "lib-x", DEP_X, "0303030303030303"),
-            unit("x", "4444444444444444", "debug", 0, "lib-x", "{broken", "0404040404040404"),
+            unit(
+                "x",
+                "1111111111111111",
+                "debug",
+                10,
+                "lib-x",
+                DEP_X,
+                "0101010101010101",
+            ),
+            unit(
+                "x",
+                "2222222222222222",
+                "debug",
+                20,
+                "lib-x",
+                "{broken",
+                "0202020202020202",
+            ),
+            unit(
+                "x",
+                "3333333333333333",
+                "debug",
+                30,
+                "lib-x",
+                DEP_X,
+                "0303030303030303",
+            ),
+            unit(
+                "x",
+                "4444444444444444",
+                "debug",
+                0,
+                "lib-x",
+                "{broken",
+                "0404040404040404",
+            ),
         ];
         units[2].action = Action::Unknown;
         let findings = run(&units, None);
@@ -1485,8 +2046,24 @@ pub(crate) mod tests {
     #[test]
     fn identical_documents_differ_in_an_unknown_way() {
         let mut units = vec![
-            unit("x", "1111111111111111", "debug", 10, "lib-x", DEP_X, "0101010101010101"),
-            unit("x", "2222222222222222", "debug", 10, "lib-x", DEP_X, "0202020202020202"),
+            unit(
+                "x",
+                "1111111111111111",
+                "debug",
+                10,
+                "lib-x",
+                DEP_X,
+                "0101010101010101",
+            ),
+            unit(
+                "x",
+                "2222222222222222",
+                "debug",
+                10,
+                "lib-x",
+                DEP_X,
+                "0202020202020202",
+            ),
         ];
         units[0].fingerprint.fields.as_mut().unwrap().remove("deps");
         units[1].fingerprint.fields.as_mut().unwrap().remove("deps");
@@ -1497,8 +2074,24 @@ pub(crate) mod tests {
     fn reports_unknown_fields_by_name() {
         let newer = DEP_X.replacen('{', r#"{"checksum_kind":"sha256","#, 1);
         let units = vec![
-            unit("dep", "1111111111111111", "debug", 10, "lib-dep", DEP_X, "0101010101010101"),
-            unit("dep", "2222222222222222", "debug", 10, "lib-dep", &newer, "0202020202020202"),
+            unit(
+                "dep",
+                "1111111111111111",
+                "debug",
+                10,
+                "lib-dep",
+                DEP_X,
+                "0101010101010101",
+            ),
+            unit(
+                "dep",
+                "2222222222222222",
+                "debug",
+                10,
+                "lib-dep",
+                &newer,
+                "0202020202020202",
+            ),
         ];
         let findings = run(&units, None);
         let field = Field::Other("checksum_kind".to_owned());
@@ -1511,8 +2104,24 @@ pub(crate) mod tests {
             .replace("13383937098559836816", "13976775244188850736")
             .replace("9396254390672932401", "1");
         let units = vec![
-            unit("dep", "1111111111111111", "debug", 10, "lib-dep", DEP_X, "0101010101010101"),
-            unit("dep", "2222222222222222", "debug", 10, "lib-dep", &newer, "0202020202020202"),
+            unit(
+                "dep",
+                "1111111111111111",
+                "debug",
+                10,
+                "lib-dep",
+                DEP_X,
+                "0101010101010101",
+            ),
+            unit(
+                "dep",
+                "2222222222222222",
+                "debug",
+                10,
+                "lib-dep",
+                &newer,
+                "0202020202020202",
+            ),
         ];
         assert_eq!(fields(&run(&units, None), "dep"), [Field::Rustc]);
     }
@@ -1520,8 +2129,24 @@ pub(crate) mod tests {
     #[test]
     fn marks_runs_of_clippy_build_scripts() {
         let mut units = vec![
-            unit("dep", "1111111111111111", "debug", 10, "build-script-build-script-build", "{}", "c5e93fa94dedab58"),
-            unit("dep", "2222222222222222", "wasm32-unknown-unknown/debug", 10, "run-build-script-build-script-build", RUN_UNSET, "0202020202020202"),
+            unit(
+                "dep",
+                "1111111111111111",
+                "debug",
+                10,
+                "build-script-build-script-build",
+                "{}",
+                "c5e93fa94dedab58",
+            ),
+            unit(
+                "dep",
+                "2222222222222222",
+                "wasm32-unknown-unknown/debug",
+                10,
+                "run-build-script-build-script-build",
+                RUN_UNSET,
+                "0202020202020202",
+            ),
         ];
         units[0].action = Action::Clippy;
         units[1].action = Action::Run;

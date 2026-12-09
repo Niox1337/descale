@@ -63,10 +63,33 @@ fn run(cli: Cli) -> Result<Outcome, Error> {
                 max_stale: max_stale.unwrap_or(report::DEFAULT_LIMIT),
             },
         ),
-        Command::Deps { top, target, profile } => deps::run(&ctx, &deps::Options { top, target, profile }),
-        Command::Trim { dry_run: _, fix, allow_dirty, run_tests, apply_medium } => {
-            trim::run(&ctx, &trim::Options { fix, allow_dirty, run_tests, apply_medium })
-        }
+        Command::Deps {
+            top,
+            target,
+            profile,
+        } => deps::run(
+            &ctx,
+            &deps::Options {
+                top,
+                target,
+                profile,
+            },
+        ),
+        Command::Trim {
+            dry_run: _,
+            fix,
+            allow_dirty,
+            run_tests,
+            apply_medium,
+        } => trim::run(
+            &ctx,
+            &trim::Options {
+                fix,
+                allow_dirty,
+                run_tests,
+                apply_medium,
+            },
+        ),
         Command::Cache { command } => match command {
             CacheCommand::Why { package } => why::run(&ctx, package.as_deref()),
             CacheCommand::Sweep {

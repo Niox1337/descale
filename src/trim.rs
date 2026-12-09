@@ -107,7 +107,11 @@ pub fn run(ctx: &Context, options: &Options) -> Result<Outcome, Error> {
             output::text(&meta, &analysis, home.as_deref(), true)
         };
         crate::ui::print(&text)?;
-        return Ok(if analysis.proposals.is_empty() { Outcome::Clean } else { Outcome::Findings });
+        return Ok(if analysis.proposals.is_empty() {
+            Outcome::Clean
+        } else {
+            Outcome::Findings
+        });
     }
     let report = fix::apply(&meta, &analysis, options, ctx.json)?;
     let text = if ctx.json {
@@ -116,7 +120,11 @@ pub fn run(ctx: &Context, options: &Options) -> Result<Outcome, Error> {
         output::fix_text(&meta, &analysis, &report, home.as_deref(), true)
     };
     crate::ui::print(&text)?;
-    Ok(if report.unapplied() { Outcome::Findings } else { Outcome::Clean })
+    Ok(if report.unapplied() {
+        Outcome::Findings
+    } else {
+        Outcome::Clean
+    })
 }
 
 /// Reads the manifests of the workspace and computes every proposal.
@@ -124,8 +132,10 @@ pub fn analyze(meta: &Metadata) -> Result<Analysis, Error> {
     let mut sites = Vec::new();
     let mut site_member = Vec::new();
     let read = |path: &PathBuf| -> Result<String, Error> {
-        fs::read_to_string(path)
-            .map_err(|source| Error::Io { context: format!("failed to read {}", path.display()), source })
+        fs::read_to_string(path).map_err(|source| Error::Io {
+            context: format!("failed to read {}", path.display()),
+            source,
+        })
     };
     let root_manifest = meta.root.join("Cargo.toml");
     for site in manifest::sites(&root_manifest, &read(&root_manifest)?).map_err(Error::Trim)? {
@@ -153,7 +163,9 @@ pub fn analyze(meta: &Metadata) -> Result<Analysis, Error> {
     // The dependency package behind every member declaration.
     let mut resolved: BTreeMap<usize, usize> = BTreeMap::new();
     for (index, site) in sites.iter().enumerate() {
-        let Some(member) = site_member[index] else { continue };
+        let Some(member) = site_member[index] else {
+            continue;
+        };
         let package = if site.inherits {
             match workspace_entries.get(&site.key) {
                 Some(&entry) => sites[entry].package.clone(),
@@ -176,7 +188,13 @@ pub fn analyze(meta: &Metadata) -> Result<Analysis, Error> {
     }
 
     let host = platform::Host::detect(&meta.root);
-    let context = Ctx { meta, sites: &sites, site_member: &site_member, workspace_entries: &workspace_entries, host: host.as_ref() };
+    let context = Ctx {
+        meta,
+        sites: &sites,
+        site_member: &site_member,
+        workspace_entries: &workspace_entries,
+        host: host.as_ref(),
+    };
     let baseline = simulate(&context, &HashMap::new(), true);
     let mut usages: HashMap<usize, Usage> = HashMap::new();
     let mut sources: HashMap<usize, SourceMap> = HashMap::new();
@@ -188,8 +206,15 @@ pub fn analyze(meta: &Metadata) -> Result<Analysis, Error> {
     for mut unit in units(&context, &resolved) {
         let package = &meta.packages[unit.pkg];
         let table = &package.features;
-        let triggered = unit.request.features.iter().any(|feature| features::is_umbrella(table, feature))
-            || (unit.request.default_features && table.get("default").is_some_and(|entries| !entries.is_empty()));
+        let triggered = unit
+            .request
+            .features
+            .iter()
+            .any(|feature| features::is_umbrella(table, feature))
+            || (unit.request.default_features
+                && table
+                    .get("default")
+                    .is_some_and(|entries| !entries.is_empty()));
         if !triggered {
             continue;
         }
@@ -204,7 +229,10 @@ pub fn analyze(meta: &Metadata) -> Result<Analysis, Error> {
             source::scan(lib, &extra, &names)
         });
         if source.files == 0 {
-            skipped.push((meta.label(unit.pkg), format!("its source at {} cannot be read", lib.display())));
+            skipped.push((
+                meta.label(unit.pkg),
+                format!("its source at {} cannot be read", lib.display()),
+            ));
             continue;
         }
         let crate_name = crate_name(meta, &sites[unit.site], unit.pkg);
@@ -219,22 +247,46 @@ pub fn analyze(meta: &Metadata) -> Result<Analysis, Error> {
                 usage.merge(&other);
             }
         }
-        let platform_deps: BTreeSet<String> =
-            package.decls.iter().filter(|decl| decl.target.is_some()).map(|decl| decl.key.clone()).collect();
+        let platform_deps: BTreeSet<String> = package
+            .decls
+            .iter()
+            .filter(|decl| decl.target.is_some())
+            .map(|decl| decl.key.clone())
+            .collect();
         let classify_with = |usage: &Usage| -> BTreeMap<String, Status> {
             let inside = usage.inside(&crate_name);
-            let invoked = usage.macros.iter().map(String::as_str).chain(inside.iter().copied());
+            let invoked = usage
+                .macros
+                .iter()
+                .map(String::as_str)
+                .chain(inside.iter().copied());
             let via_macros = source.reached_by_macros(invoked);
-            let reference =
-                Reference { crate_name: &crate_name, usage, anywhere, via_macros: &via_macros, platform_deps: &platform_deps };
-            let mut requested: Vec<&str> = unit.request.features.iter().map(String::as_str).collect();
+            let reference = Reference {
+                crate_name: &crate_name,
+                usage,
+                anywhere,
+                via_macros: &via_macros,
+                platform_deps: &platform_deps,
+            };
+            let mut requested: Vec<&str> =
+                unit.request.features.iter().map(String::as_str).collect();
             if unit.request.default_features {
                 requested.push("default");
             }
             let mut statuses = features::expand(table, requested.iter().copied())
                 .features
                 .iter()
-                .map(|feature| (feature.clone(), features::classify(table, feature, source.features.get(feature), &reference)))
+                .map(|feature| {
+                    (
+                        feature.clone(),
+                        features::classify(
+                            table,
+                            feature,
+                            source.features.get(feature),
+                            &reference,
+                        ),
+                    )
+                })
                 .collect();
             features::mark_switches(&mut statuses, &source.switch_groups);
             statuses
@@ -248,12 +300,16 @@ pub fn analyze(meta: &Metadata) -> Result<Analysis, Error> {
                 .iter()
                 .map(|(member, own)| {
                     let statuses = classify_with(member_usage(meta, &mut usages, *member));
-                    (statuses, features::expand(table, own.iter().map(String::as_str)).features)
+                    (
+                        statuses,
+                        features::expand(table, own.iter().map(String::as_str)).features,
+                    )
                 })
                 .collect();
             for (feature, status) in &statuses {
                 let needed = per_member.iter().any(|(member_statuses, own)| {
-                    matches!(member_statuses.get(feature), Some(Status::Used(_))) && !own.contains(feature)
+                    matches!(member_statuses.get(feature), Some(Status::Used(_)))
+                        && !own.contains(feature)
                 });
                 if matches!(status, Status::Used(_)) && !needed {
                     base.insert(feature.clone());
@@ -264,9 +320,19 @@ pub fn analyze(meta: &Metadata) -> Result<Analysis, Error> {
         // and can break the build of a single member, so they stay.
         let mut force = BTreeSet::new();
         let plan = loop {
-            let Some(plan) = features::plan(table, &unit.request, &base, &statuses, &force) else { break None };
-            let simulation = simulate(&context, &HashMap::from([(unit.site, plan.request.clone())]), false);
-            let enabled = simulation.features.get(&unit.pkg).cloned().unwrap_or_default();
+            let Some(plan) = features::plan(table, &unit.request, &base, &statuses, &force) else {
+                break None;
+            };
+            let simulation = simulate(
+                &context,
+                &HashMap::from([(unit.site, plan.request.clone())]),
+                false,
+            );
+            let enabled = simulation
+                .features
+                .get(&unit.pkg)
+                .cloned()
+                .unwrap_or_default();
             let still: BTreeSet<String> = plan.removed.intersection(&enabled).cloned().collect();
             if still.is_empty() {
                 break Some(plan);
@@ -274,7 +340,12 @@ pub fn analyze(meta: &Metadata) -> Result<Analysis, Error> {
             force.extend(still);
         };
         let Some(plan) = plan else { continue };
-        let added = plan.request.features.iter().filter(|feature| !unit.request.features.contains(feature)).count();
+        let added = plan
+            .request
+            .features
+            .iter()
+            .filter(|feature| !unit.request.features.contains(feature))
+            .count();
         if added > MAX_ADDED_FEATURES {
             skipped.push((
                 meta.label(unit.pkg),
@@ -284,7 +355,9 @@ pub fn analyze(meta: &Metadata) -> Result<Analysis, Error> {
         }
         let ambiguous = ambiguous_names(&plan.removed, source, &usage);
         unit.base = base;
-        let mut proposal = proposal(&context, &baseline, unit, plan, statuses, anywhere, ambiguous)?;
+        let mut proposal = proposal(
+            &context, &baseline, unit, plan, statuses, anywhere, ambiguous,
+        )?;
         proposal.forced = force;
         if proposal.dropped.is_empty() {
             minor.push(proposal);
@@ -293,16 +366,29 @@ pub fn analyze(meta: &Metadata) -> Result<Analysis, Error> {
         }
     }
 
-    let overrides: HashMap<usize, Request> =
-        proposals.iter().map(|proposal| (proposal.site, proposal.plan.request.clone())).collect();
+    let overrides: HashMap<usize, Request> = proposals
+        .iter()
+        .map(|proposal| (proposal.site, proposal.plan.request.clone()))
+        .collect();
     let combined = simulate(&context, &overrides, true);
     let dropped_total = labels(meta, baseline.active.difference(&combined.active));
     proposals.sort_by(|a, b| {
-        b.dropped.len().cmp(&a.dropped.len()).then_with(|| meta.packages[a.pkg].name.cmp(&meta.packages[b.pkg].name))
+        b.dropped
+            .len()
+            .cmp(&a.dropped.len())
+            .then_with(|| meta.packages[a.pkg].name.cmp(&meta.packages[b.pkg].name))
     });
     minor.sort_by(|a, b| meta.packages[a.pkg].name.cmp(&meta.packages[b.pkg].name));
     let target = host.map(|host| host.triple);
-    Ok(Analysis { sites, proposals, minor, checked, dropped_total, skipped, target })
+    Ok(Analysis {
+        sites,
+        proposals,
+        minor,
+        checked,
+        dropped_total,
+        skipped,
+        target,
+    })
 }
 
 /// Public items of removed features whose names appear in the code without the crate path,
@@ -310,7 +396,13 @@ pub fn analyze(meta: &Metadata) -> Result<Analysis, Error> {
 fn ambiguous_names(removed: &BTreeSet<String>, source: &SourceMap, usage: &Usage) -> Vec<String> {
     let mut names = BTreeSet::new();
     for feature in removed {
-        for (name, _) in source.features.get(feature).map(|evidence| &evidence.items).into_iter().flatten() {
+        for (name, _) in source
+            .features
+            .get(feature)
+            .map(|evidence| &evidence.items)
+            .into_iter()
+            .flatten()
+        {
             if usage.idents.contains(name) {
                 names.insert(name.clone());
             }
@@ -339,12 +431,18 @@ struct Unit {
     member_features: Vec<(usize, Vec<String>)>,
 }
 
+/// Workspace dependency entries by site, with the package they resolve to and the members that
+/// inherit them together with the features each member adds.
+type Inheriting = BTreeMap<usize, (usize, Vec<(usize, Vec<String>)>)>;
+
 fn units(ctx: &Ctx<'_>, resolved: &BTreeMap<usize, usize>) -> Vec<Unit> {
     let mut units = Vec::new();
-    let mut inheriting: BTreeMap<usize, (usize, Vec<(usize, Vec<String>)>)> = BTreeMap::new();
+    let mut inheriting: Inheriting = BTreeMap::new();
     for (&index, &pkg) in resolved {
         let site = &ctx.sites[index];
-        let Some(member) = ctx.site_member[index] else { continue };
+        let Some(member) = ctx.site_member[index] else {
+            continue;
+        };
         if !site.inherits {
             units.push(Unit {
                 site: index,
@@ -356,7 +454,9 @@ fn units(ctx: &Ctx<'_>, resolved: &BTreeMap<usize, usize>) -> Vec<Unit> {
             });
             continue;
         }
-        let Some(&entry) = ctx.workspace_entries.get(&site.key) else { continue };
+        let Some(&entry) = ctx.workspace_entries.get(&site.key) else {
+            continue;
+        };
         let users = &mut inheriting.entry(entry).or_insert((pkg, Vec::new())).1;
         match users.iter_mut().find(|(known, _)| *known == member) {
             Some((_, features)) => features.extend(site.features.iter().cloned()),
@@ -368,8 +468,18 @@ fn units(ctx: &Ctx<'_>, resolved: &BTreeMap<usize, usize>) -> Vec<Unit> {
             if shared.default_features {
                 base.insert("default".to_owned());
             }
-            let request = Request { features: site.features.clone(), default_features: false };
-            units.push(Unit { site: index, pkg, users: vec![member], request, base, member_features: Vec::new() });
+            let request = Request {
+                features: site.features.clone(),
+                default_features: false,
+            };
+            units.push(Unit {
+                site: index,
+                pkg,
+                users: vec![member],
+                request,
+                base,
+                member_features: Vec::new(),
+            });
         }
     }
     for (entry, (pkg, users)) in inheriting {
@@ -391,12 +501,23 @@ fn crate_name(meta: &Metadata, site: &Site, pkg: usize) -> String {
     if site.key != package.name {
         return site.key.replace('-', "_");
     }
-    package.lib.as_ref().map_or_else(|| package.name.replace('-', "_"), |(name, _)| name.clone())
+    package
+        .lib
+        .as_ref()
+        .map_or_else(|| package.name.replace('-', "_"), |(name, _)| name.clone())
 }
 
-fn member_usage<'a>(meta: &Metadata, cache: &'a mut HashMap<usize, Usage>, member: usize) -> &'a Usage {
+fn member_usage<'a>(
+    meta: &Metadata,
+    cache: &'a mut HashMap<usize, Usage>,
+    member: usize,
+) -> &'a Usage {
     cache.entry(member).or_insert_with(|| {
-        let root = meta.packages[member].manifest_path.parent().map(PathBuf::from).unwrap_or_default();
+        let root = meta.packages[member]
+            .manifest_path
+            .parent()
+            .map(PathBuf::from)
+            .unwrap_or_default();
         usage::scan_package(&root)
     })
 }
@@ -409,16 +530,35 @@ fn labels<'a>(meta: &Metadata, pkgs: impl Iterator<Item = &'a usize>) -> Vec<Str
 
 /// Declarations of every workspace member, with `overrides` applied to the sites they name.
 fn member_decls(ctx: &Ctx<'_>, overrides: &HashMap<usize, Request>) -> HashMap<usize, Vec<Decl>> {
-    let mut decls: HashMap<usize, Vec<Decl>> = ctx.meta.members.iter().map(|&member| (member, Vec::new())).collect();
+    let mut decls: HashMap<usize, Vec<Decl>> = ctx
+        .meta
+        .members
+        .iter()
+        .map(|&member| (member, Vec::new()))
+        .collect();
     for (index, site) in ctx.sites.iter().enumerate() {
-        let Some(member) = ctx.site_member[index] else { continue };
-        let own = overrides.get(&index).cloned().unwrap_or_else(|| site.request());
+        let Some(member) = ctx.site_member[index] else {
+            continue;
+        };
+        let own = overrides
+            .get(&index)
+            .cloned()
+            .unwrap_or_else(|| site.request());
         let (package, features, default_features) = if site.inherits {
-            let Some(&entry) = ctx.workspace_entries.get(&site.key) else { continue };
-            let shared = overrides.get(&entry).cloned().unwrap_or_else(|| ctx.sites[entry].request());
+            let Some(&entry) = ctx.workspace_entries.get(&site.key) else {
+                continue;
+            };
+            let shared = overrides
+                .get(&entry)
+                .cloned()
+                .unwrap_or_else(|| ctx.sites[entry].request());
             let mut features = shared.features;
             features.extend(own.features);
-            (ctx.sites[entry].package.clone(), features, shared.default_features)
+            (
+                ctx.sites[entry].package.clone(),
+                features,
+                shared.default_features,
+            )
         } else {
             (site.package.clone(), own.features, own.default_features)
         };
@@ -445,7 +585,11 @@ fn platform_of(site: &Site) -> Option<String> {
 
 /// Replays feature resolution, for the default target only when `on_target` is set.
 fn simulate(ctx: &Ctx<'_>, overrides: &HashMap<usize, Request>, on_target: bool) -> Simulation {
-    metadata::simulate(ctx.meta, &member_decls(ctx, overrides), if on_target { ctx.host } else { None })
+    metadata::simulate(
+        ctx.meta,
+        &member_decls(ctx, overrides),
+        if on_target { ctx.host } else { None },
+    )
 }
 
 fn proposal(
@@ -459,24 +603,40 @@ fn proposal(
 ) -> Result<Proposal, Error> {
     let meta = ctx.meta;
     let site = &ctx.sites[unit.site];
-    let text = fs::read_to_string(&site.manifest)
-        .map_err(|source| Error::Io { context: format!("failed to read {}", site.manifest.display()), source })?;
+    let text = fs::read_to_string(&site.manifest).map_err(|source| Error::Io {
+        context: format!("failed to read {}", site.manifest.display()),
+        source,
+    })?;
     let edited = manifest::edit(&text, site, &plan.request).map_err(Error::Trim)?;
     let (_, before, after) = manifest::changed_lines(&text, &edited);
-    let simulation = simulate(ctx, &HashMap::from([(unit.site, plan.request.clone())]), true);
+    let simulation = simulate(
+        ctx,
+        &HashMap::from([(unit.site, plan.request.clone())]),
+        true,
+    );
     let dropped = labels(meta, baseline.active.difference(&simulation.active));
-    let foreign_platform = platform_of(site).filter(|platform| !ctx.host.is_some_and(|host| host.matches(platform)));
+    let foreign_platform =
+        platform_of(site).filter(|platform| !ctx.host.is_some_and(|host| host.matches(platform)));
     let mut confidence = features::confidence(&plan.removed, &statuses);
     let mut doubts = Vec::new();
     if let Some(platform) = &foreign_platform {
-        doubts.push(format!("it is only compiled for {platform}, which this machine does not build"));
+        doubts.push(format!(
+            "it is only compiled for {platform}, which this machine does not build"
+        ));
     }
     if anywhere {
-        doubts.push("the workspace re-exports the crate, so code elsewhere may use what the features gate".to_owned());
+        doubts.push(
+            "the workspace re-exports the crate, so code elsewhere may use what the features gate"
+                .to_owned(),
+        );
     }
     if !ambiguous.is_empty() {
         let shown: Vec<&str> = ambiguous.iter().take(3).map(String::as_str).collect();
-        let more = if ambiguous.len() > 3 { format!(" and {} more", ambiguous.len() - 3) } else { String::new() };
+        let more = if ambiguous.len() > 3 {
+            format!(" and {} more", ambiguous.len() - 3)
+        } else {
+            String::new()
+        };
         doubts.push(format!(
             "the code names {}{more} without the crate path, which the removed features gate",
             shown.join(", ")

@@ -7,8 +7,8 @@ use std::thread;
 
 use crate::analysis::{self, Measured};
 use crate::cargo_dirs::{self, BuildDirs};
-use crate::disk::Walker;
 use crate::context::{Context, Outcome};
+use crate::disk::Walker;
 use crate::error::Error;
 use crate::layout::{self, DirUsage};
 use crate::orphans;
@@ -42,7 +42,10 @@ pub fn run(ctx: &Context, options: &Options) -> Result<Outcome, Error> {
         Err(Error::Git(_)) => vec![single_workspace(dir)?],
         Err(other) => return Err(other),
     };
-    let worktrees: Vec<Worktree> = listed.into_iter().filter(|worktree| !worktree.bare).collect();
+    let worktrees: Vec<Worktree> = listed
+        .into_iter()
+        .filter(|worktree| !worktree.bare)
+        .collect();
 
     let subdir = workspace_subdir(dir, &worktrees);
 
@@ -103,7 +106,9 @@ pub fn run(ctx: &Context, options: &Options) -> Result<Outcome, Error> {
             Some(_) => {}
             None => {
                 owners.push((key, index));
-                measured[index].usage.merge(layout::scan(&directory, &mut walker));
+                measured[index]
+                    .usage
+                    .merge(layout::scan(&directory, &mut walker));
             }
         }
     }
@@ -111,9 +116,17 @@ pub fn run(ctx: &Context, options: &Options) -> Result<Outcome, Error> {
     let orphans = orphans::find(&worktrees, &configured, &mut walker);
     let analysis = analysis::analyze(&measured);
     let home = home_directory();
-    let bloat = if options.deps { crate::deps::summarize(ctx).ok() } else { None };
+    let bloat = if options.deps {
+        crate::deps::summarize(ctx).ok()
+    } else {
+        None
+    };
     let mut notes = Vec::new();
-    for variable in ["CARGO_TARGET_DIR", "CARGO_BUILD_TARGET_DIR", "CARGO_BUILD_BUILD_DIR"] {
+    for variable in [
+        "CARGO_TARGET_DIR",
+        "CARGO_BUILD_TARGET_DIR",
+        "CARGO_BUILD_BUILD_DIR",
+    ] {
         if env::var_os(variable).is_some() {
             notes.push(format!(
                 "{variable} is set in this environment, so it applies to every worktree. Unset it to measure the target directory of each worktree."
@@ -159,7 +172,11 @@ pub fn run(ctx: &Context, options: &Options) -> Result<Outcome, Error> {
         render::render(&report, true)
     };
     crate::ui::print(&text)?;
-    Ok(if findings.is_empty() { Outcome::Clean } else { Outcome::Findings })
+    Ok(if findings.is_empty() {
+        Outcome::Clean
+    } else {
+        Outcome::Findings
+    })
 }
 
 /// The home directory of the current user, used to shorten printed paths.
@@ -169,7 +186,10 @@ pub fn home_directory() -> Option<PathBuf> {
     } else {
         ["HOME", "USERPROFILE"]
     };
-    variables.into_iter().find_map(env::var_os).map(PathBuf::from)
+    variables
+        .into_iter()
+        .find_map(env::var_os)
+        .map(PathBuf::from)
 }
 
 /// Returns the directories of one workspace with their canonical paths, each distinct location once.
@@ -257,11 +277,9 @@ fn resolve_all(worktrees: &[Worktree], subdir: &Path) -> Vec<Result<BuildDirs, S
                 .map(|worktree| scope.spawn(|| resolve_one(worktree, subdir)))
                 .collect();
             for handle in handles {
-                results.push(
-                    handle
-                        .join()
-                        .unwrap_or_else(|_| Err("internal error while reading cargo metadata".to_owned())),
-                );
+                results.push(handle.join().unwrap_or_else(|_| {
+                    Err("internal error while reading cargo metadata".to_owned())
+                }));
             }
         });
     }

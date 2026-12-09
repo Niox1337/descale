@@ -35,7 +35,10 @@ pub fn clone_path(source: &Path, destination: &Path, stats: &mut Stats) -> io::R
     } else {
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            format!("{} is not a regular file, directory or symlink", source.display()),
+            format!(
+                "{} is not a regular file, directory or symlink",
+                source.display()
+            ),
         ))
     }
 }
@@ -75,7 +78,12 @@ fn clone_directory(
     fs::set_permissions(destination, meta.permissions())
 }
 
-fn clone_file(source: &Path, destination: &Path, meta: &fs::Metadata, stats: &mut Stats) -> io::Result<()> {
+fn clone_file(
+    source: &Path,
+    destination: &Path,
+    meta: &fs::Metadata,
+    stats: &mut Stats,
+) -> io::Result<()> {
     if platform::clone_whole(source, destination) {
         stats.cloned_bytes += meta.len();
         return Ok(());
@@ -203,7 +211,10 @@ mod tests {
         assert_eq!(tree_len(&destination), 250_000);
         let copied = destination.join("nested/b.rmeta");
         assert_eq!(fs::read(&copied).unwrap(), vec![3u8; 50_000]);
-        assert_eq!(fs::metadata(&copied).unwrap().modified().unwrap(), old_time());
+        assert_eq!(
+            fs::metadata(&copied).unwrap().modified().unwrap(),
+            old_time()
+        );
         let top = destination.join("a.rlib");
         assert_eq!(fs::metadata(&top).unwrap().modified().unwrap(), old_time());
     }
@@ -223,9 +234,15 @@ mod tests {
         let destination = dir.path().join("destination");
         clone_path(&source, &destination, &mut Stats::default()).unwrap();
 
-        let mode = fs::metadata(destination.join("tool")).unwrap().permissions().mode();
+        let mode = fs::metadata(destination.join("tool"))
+            .unwrap()
+            .permissions()
+            .mode();
         assert_eq!(mode & 0o777, 0o555);
-        assert_eq!(fs::read_link(destination.join("link")).unwrap(), std::path::Path::new("tool"));
+        assert_eq!(
+            fs::read_link(destination.join("link")).unwrap(),
+            std::path::Path::new("tool")
+        );
     }
 
     #[test]

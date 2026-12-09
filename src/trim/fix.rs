@@ -96,12 +96,19 @@ pub struct Report {
 impl Report {
     /// Some proposal could not be applied in full.
     pub fn unapplied(&self) -> bool {
-        self.outcomes.iter().any(|outcome| outcome.status != Status::Applied)
+        self.outcomes
+            .iter()
+            .any(|outcome| outcome.status != Status::Applied)
     }
 }
 
 /// Applies the proposals of `analysis` one dependency at a time.
-pub fn apply(meta: &Metadata, analysis: &Analysis, options: &super::Options, quiet: bool) -> Result<Report, Error> {
+pub fn apply(
+    meta: &Metadata,
+    analysis: &Analysis,
+    options: &super::Options,
+    quiet: bool,
+) -> Result<Report, Error> {
     let mut report = Report::default();
     let held = |proposal: &Proposal| {
         if proposal.foreign_platform.is_some() {
@@ -113,7 +120,11 @@ pub fn apply(meta: &Metadata, analysis: &Analysis, options: &super::Options, qui
         }
     };
     let mut manifests: Vec<PathBuf> = Vec::new();
-    for proposal in analysis.proposals.iter().filter(|proposal| held(proposal).is_none()) {
+    for proposal in analysis
+        .proposals
+        .iter()
+        .filter(|proposal| held(proposal).is_none())
+    {
         let path = analysis.sites[proposal.site].manifest.clone();
         if !manifests.contains(&path) {
             manifests.push(path);
@@ -144,7 +155,12 @@ pub fn apply(meta: &Metadata, analysis: &Analysis, options: &super::Options, qui
     let members: Vec<String> = meta
         .members
         .iter()
-        .map(|&member| format!("{}@{}", meta.packages[member].name, meta.packages[member].version))
+        .map(|&member| {
+            format!(
+                "{}@{}",
+                meta.packages[member].name, meta.packages[member].version
+            )
+        })
         .collect();
     let mut verifier = Verifier {
         root: meta.root.clone(),
@@ -172,7 +188,9 @@ pub fn apply(meta: &Metadata, analysis: &Analysis, options: &super::Options, qui
         }
     }
     if let Err(failure) = baseline {
-        return Err(Error::Trim(format!("the workspace does not pass verification before any change, fix that first: {failure}")));
+        return Err(Error::Trim(format!(
+            "the workspace does not pass verification before any change, fix that first: {failure}"
+        )));
     }
     report.targets = Some(verifier.targets.label().to_owned());
     report.lock_refreshed = fs::read(&lock).ok().as_deref() != backup.original(&lock);
@@ -183,8 +201,10 @@ pub fn apply(meta: &Metadata, analysis: &Analysis, options: &super::Options, qui
         verifier: &verifier,
     };
     for path in &manifests {
-        let text = fs::read_to_string(path)
-            .map_err(|source| Error::Io { context: format!("failed to read {}", path.display()), source })?;
+        let text = fs::read_to_string(path).map_err(|source| Error::Io {
+            context: format!("failed to read {}", path.display()),
+            source,
+        })?;
         state.texts.insert(path.clone(), text);
     }
 
@@ -198,7 +218,12 @@ pub fn apply(meta: &Metadata, analysis: &Analysis, options: &super::Options, qui
         let checked: Vec<String> = if verifier.single_member {
             Vec::new()
         } else {
-            proposal.users.iter().filter_map(|user| meta.members.iter().position(|member| member == user)).map(|at| members[at].clone()).collect()
+            proposal
+                .users
+                .iter()
+                .filter_map(|user| meta.members.iter().position(|member| member == user))
+                .map(|at| members[at].clone())
+                .collect()
         };
         let outcome = state.trim(meta, analysis, index, proposal, &checked, &progress)?;
         progress(&format!("  {}", outcome.status.label()));
@@ -206,9 +231,14 @@ pub fn apply(meta: &Metadata, analysis: &Analysis, options: &super::Options, qui
     }
 
     if interrupt::interrupted() {
-        return Err(Error::Trim("interrupted, the manifests and Cargo.lock were restored".to_owned()));
+        return Err(Error::Trim(
+            "interrupted, the manifests and Cargo.lock were restored".to_owned(),
+        ));
     }
-    let changed = report.outcomes.iter().any(|outcome| matches!(outcome.status, Status::Applied | Status::Partial));
+    let changed = report
+        .outcomes
+        .iter()
+        .any(|outcome| matches!(outcome.status, Status::Applied | Status::Partial));
     if !changed {
         // Nothing was trimmed, so even a lock file that cargo refreshed goes back to its bytes.
         backup.restore()?;
@@ -216,11 +246,20 @@ pub fn apply(meta: &Metadata, analysis: &Analysis, options: &super::Options, qui
         return Ok(report);
     }
     for path in backup.paths() {
-        let before = backup.original(path).map(|bytes| String::from_utf8_lossy(bytes).into_owned()).unwrap_or_default();
-        let after = fs::read(path).map(|bytes| String::from_utf8_lossy(&bytes).into_owned()).unwrap_or_default();
+        let before = backup
+            .original(path)
+            .map(|bytes| String::from_utf8_lossy(bytes).into_owned())
+            .unwrap_or_default();
+        let after = fs::read(path)
+            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+            .unwrap_or_default();
         if before != after {
             let (insertions, deletions) = line_stat(&before, &after);
-            report.changes.push(FileChange { path: path.to_path_buf(), insertions, deletions });
+            report.changes.push(FileChange {
+                path: path.to_path_buf(),
+                insertions,
+                deletions,
+            });
         }
     }
     backup.keep();
@@ -255,7 +294,10 @@ fn refuse_dirty(root: &Path, manifests: &[PathBuf]) -> Result<(), Error> {
         .args(["status", "--porcelain", "--"])
         .args(manifests)
         .output()
-        .map_err(|source| Error::Io { context: "failed to run git".to_owned(), source })?;
+        .map_err(|source| Error::Io {
+            context: "failed to run git".to_owned(),
+            source,
+        })?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         return Err(Error::Trim(format!(
@@ -278,8 +320,14 @@ fn refuse_dirty(root: &Path, manifests: &[PathBuf]) -> Result<(), Error> {
         .args(["check-ignore", "--"])
         .args(manifests)
         .output()
-        .map_err(|source| Error::Io { context: "failed to run git".to_owned(), source })?;
-    let ignored: Vec<String> = String::from_utf8_lossy(&ignored.stdout).lines().map(str::to_owned).collect();
+        .map_err(|source| Error::Io {
+            context: "failed to run git".to_owned(),
+            source,
+        })?;
+    let ignored: Vec<String> = String::from_utf8_lossy(&ignored.stdout)
+        .lines()
+        .map(str::to_owned)
+        .collect();
     if !ignored.is_empty() {
         return Err(Error::Trim(format!(
             "refusing to edit manifests that git ignores, so their changes cannot be reviewed: {}. Pass --allow-dirty to edit them anyway",
@@ -300,13 +348,24 @@ struct State<'a> {
 
 impl State<'_> {
     fn write(&self, path: &Path, text: &str) -> Result<(), Error> {
-        write_atomic(path, text.as_bytes())
-            .map_err(|source| Error::Io { context: format!("failed to write {}", path.display()), source })?;
+        write_atomic(path, text.as_bytes()).map_err(|source| Error::Io {
+            context: format!("failed to write {}", path.display()),
+            source,
+        })?;
         match &self.lock_bytes {
             Some(bytes) => write_atomic(&self.lock, bytes),
-            None => fs::remove_file(&self.lock).or_else(|err| if err.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(err) }),
+            None => fs::remove_file(&self.lock).or_else(|err| {
+                if err.kind() == std::io::ErrorKind::NotFound {
+                    Ok(())
+                } else {
+                    Err(err)
+                }
+            }),
         }
-        .map_err(|source| Error::Io { context: format!("failed to write {}", self.lock.display()), source })
+        .map_err(|source| Error::Io {
+            context: format!("failed to write {}", self.lock.display()),
+            source,
+        })
     }
 
     /// Applies one proposal, narrowing it down until verification passes.
@@ -322,8 +381,13 @@ impl State<'_> {
         let site = &analysis.sites[proposal.site];
         let table = &meta.packages[proposal.pkg].features;
         let accepted = self.texts.get(&site.manifest).cloned().unwrap_or_default();
-        let units: Vec<String> =
-            proposal.plan.removed.iter().filter(|feature| !features::is_pure_preset(table, &proposal.statuses, feature)).cloned().collect();
+        let units: Vec<String> = proposal
+            .plan
+            .removed
+            .iter()
+            .filter(|feature| !features::is_pure_preset(table, &proposal.statuses, feature))
+            .cloned()
+            .collect();
         let mut search = Search {
             proposal,
             table,
@@ -333,7 +397,9 @@ impl State<'_> {
             tests: 0,
         };
         let mut attempt = |remove: &BTreeSet<String>| -> Result<bool, Error> {
-            let Some(plan) = search.plan_for(remove) else { return Ok(true) };
+            let Some(plan) = search.plan_for(remove) else {
+                return Ok(true);
+            };
             let text = manifest::edit(&accepted, site, &plan.request).map_err(Error::Trim)?;
             self.write(&site.manifest, &text)?;
             search.tests += 1;
@@ -377,8 +443,17 @@ impl State<'_> {
         self.lock_bytes = fs::read(&self.lock).ok();
         self.texts.insert(site.manifest.clone(), text.clone());
         let (_, before, after) = manifest::changed_lines(&accepted, &text);
-        let restored: BTreeSet<String> = proposal.plan.removed.difference(&plan.removed).cloned().collect();
-        let status = if restored.is_empty() { Status::Applied } else { Status::Partial };
+        let restored: BTreeSet<String> = proposal
+            .plan
+            .removed
+            .difference(&plan.removed)
+            .cloned()
+            .collect();
+        let status = if restored.is_empty() {
+            Status::Applied
+        } else {
+            Status::Partial
+        };
         Ok(Outcome {
             proposal: index,
             status,
@@ -405,9 +480,20 @@ struct Search<'a> {
 impl Search<'_> {
     /// The plan that removes only the features in `remove`.
     fn plan_for(&self, remove: &BTreeSet<String>) -> Option<features::Plan> {
-        let mut force: BTreeSet<String> = self.units.iter().filter(|unit| !remove.contains(*unit)).cloned().collect();
+        let mut force: BTreeSet<String> = self
+            .units
+            .iter()
+            .filter(|unit| !remove.contains(*unit))
+            .cloned()
+            .collect();
         force.extend(self.proposal.forced.iter().cloned());
-        features::plan(self.table, &self.proposal.original, &self.proposal.base, &self.proposal.statuses, &force)
+        features::plan(
+            self.table,
+            &self.proposal.original,
+            &self.proposal.base,
+            &self.proposal.statuses,
+            &force,
+        )
     }
 }
 
@@ -425,7 +511,10 @@ fn narrow(
     if units.len() <= 1 {
         return Ok(BTreeSet::new());
     }
-    progress(&format!("  verification failed, narrowing down {} removed features", units.len()));
+    progress(&format!(
+        "  verification failed, narrowing down {} removed features",
+        units.len()
+    ));
     let (left, right) = units.split_at(units.len() / 2);
     let accepted = bisect(BTreeSet::new(), left, attempt)?;
     bisect(accepted, right, attempt)
@@ -473,7 +562,9 @@ impl Targets {
     fn label(self) -> &'static str {
         match self {
             Targets::All => "all targets",
-            Targets::NoBenches => "all targets except benchmarks, which do not build before any change",
+            Targets::NoBenches => {
+                "all targets except benchmarks, which do not build before any change"
+            }
         }
     }
 }
@@ -496,11 +587,17 @@ impl Verifier {
     fn run(&self, members: &[String]) -> Result<Result<(), Failure>, Error> {
         let mut steps: Vec<(Vec<&str>, &str)> = vec![
             (vec!["check", "--workspace"], "the build broke"),
-            (vec!["test", "--workspace", "--no-run"], "the test build broke"),
+            (
+                vec!["test", "--workspace", "--no-run"],
+                "the test build broke",
+            ),
         ];
         for member in members {
             steps.push((vec!["check", "-p", member], "the build broke"));
-            steps.push((vec!["test", "-p", member, "--no-run"], "the test build broke"));
+            steps.push((
+                vec!["test", "-p", member, "--no-run"],
+                "the test build broke",
+            ));
         }
         if self.run_tests {
             steps.push((vec!["test", "--workspace"], "tests failed"));
@@ -515,14 +612,27 @@ impl Verifier {
             if self.offline {
                 command.arg("--offline");
             }
-            let output = interrupt::output(&mut command)
-                .map_err(|source| Error::Io { context: "failed to run cargo".to_owned(), source })?;
+            let output = interrupt::output(&mut command).map_err(|source| Error::Io {
+                context: "failed to run cargo".to_owned(),
+                source,
+            })?;
             if interrupt::interrupted() {
-                return Err(Error::Trim("interrupted, the manifests and Cargo.lock were restored".to_owned()));
+                return Err(Error::Trim(
+                    "interrupted, the manifests and Cargo.lock were restored".to_owned(),
+                ));
             }
             if !output.status.success() {
-                let shown = step.iter().map(|arg| arg.split('@').next().unwrap_or(arg)).collect::<Vec<_>>().join(" ");
-                return Ok(Err(failure(&format!("cargo {shown}"), what, &output.stdout, &output.stderr)));
+                let shown = step
+                    .iter()
+                    .map(|arg| arg.split('@').next().unwrap_or(arg))
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                return Ok(Err(failure(
+                    &format!("cargo {shown}"),
+                    what,
+                    &output.stdout,
+                    &output.stderr,
+                )));
             }
         }
         Ok(Ok(()))
@@ -536,17 +646,42 @@ fn failure(step: &str, what: &str, stdout: &[u8], stderr: &[u8]) -> Failure {
     let stderr = String::from_utf8_lossy(stderr);
     let failed: Vec<&str> = stdout
         .lines()
-        .filter_map(|line| line.strip_prefix("test ").and_then(|rest| rest.strip_suffix(" ... FAILED")))
+        .filter_map(|line| {
+            line.strip_prefix("test ")
+                .and_then(|rest| rest.strip_suffix(" ... FAILED"))
+        })
         .collect();
     let (message, what) = if failed.is_empty() {
-        (first_error(raw_stderr).unwrap_or_else(|| "cargo failed".to_owned()), what.to_owned())
+        (
+            first_error(raw_stderr).unwrap_or_else(|| "cargo failed".to_owned()),
+            what.to_owned(),
+        )
     } else {
-        let shown = failed.iter().take(3).copied().collect::<Vec<_>>().join(", ");
-        let more = if failed.len() > 3 { format!(" and {} more", failed.len() - 3) } else { String::new() };
-        (format!("failing tests: {shown}{more}"), format!("test {} failed", failed[0]))
+        let shown = failed
+            .iter()
+            .take(3)
+            .copied()
+            .collect::<Vec<_>>()
+            .join(", ");
+        let more = if failed.len() > 3 {
+            format!(" and {} more", failed.len() - 3)
+        } else {
+            String::new()
+        };
+        (
+            format!("failing tests: {shown}{more}"),
+            format!("test {} failed", failed[0]),
+        )
     };
-    let network = stderr.contains("offline mode") || stderr.contains("--offline") || stderr.contains("failed to download");
-    Failure { step: step.to_owned(), message, what, network }
+    let network = stderr.contains("offline mode")
+        || stderr.contains("--offline")
+        || stderr.contains("failed to download");
+    Failure {
+        step: step.to_owned(),
+        message,
+        what,
+        network,
+    }
 }
 
 /// Counts inserted and deleted lines between two texts by comparing line multisets.
@@ -559,8 +694,16 @@ pub fn line_stat(before: &str, after: &str) -> (usize, usize) {
     for line in after.lines() {
         *counts.entry(line).or_default() += 1;
     }
-    let insertions = counts.values().filter(|count| **count > 0).map(|count| count.unsigned_abs()).sum();
-    let deletions = counts.values().filter(|count| **count < 0).map(|count| count.unsigned_abs()).sum();
+    let insertions = counts
+        .values()
+        .filter(|count| **count > 0)
+        .map(|count| count.unsigned_abs())
+        .sum();
+    let deletions = counts
+        .values()
+        .filter(|count| **count < 0)
+        .map(|count| count.unsigned_abs())
+        .sum();
     (insertions, deletions)
 }
 
@@ -605,7 +748,10 @@ mod interrupt {
     /// Runs `command` in its own process group, which the signal handler can stop as a whole.
     pub fn output(command: &mut Command) -> io::Result<Output> {
         command.process_group(0);
-        let child = command.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn()?;
+        let child = command
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()?;
         let pid = i32::try_from(child.id()).unwrap_or(0);
         CHILD.store(pid, Ordering::SeqCst);
         if interrupted() && pid > 0 {
@@ -648,20 +794,39 @@ mod tests {
     #[test]
     fn names_failing_tests_and_recognizes_offline_errors() {
         let stdout = b"running 2 tests\ntest parse::works ... ok\ntest parse::colors ... FAILED\n";
-        let test = failure("cargo test", "tests failed", stdout, b"error: test failed, to rerun pass `--lib`\n");
+        let test = failure(
+            "cargo test",
+            "tests failed",
+            stdout,
+            b"error: test failed, to rerun pass `--lib`\n",
+        );
         assert_eq!(test.what, "test parse::colors failed");
         assert_eq!(test.message, "failing tests: parse::colors");
 
         let offline = b"error: no matching package named `foo` found\nAs a reminder, you're using offline mode (--offline)\n";
         let fetch = failure("cargo check", "the build broke", b"", offline);
         assert!(fetch.network);
-        assert_eq!(fetch.to_string(), "cargo check: no matching package named `foo` found");
-        assert!(!failure("cargo check", "the build broke", b"", b"error[E0425]: cannot find value `x`\n").network);
+        assert_eq!(
+            fetch.to_string(),
+            "cargo check: no matching package named `foo` found"
+        );
+        assert!(
+            !failure(
+                "cargo check",
+                "the build broke",
+                b"",
+                b"error[E0425]: cannot find value `x`\n"
+            )
+            .network
+        );
     }
 
     #[test]
     fn narrows_down_to_the_removals_that_keep_the_build_working() {
-        let units: Vec<String> = ["a", "b", "c", "d", "e"].iter().map(|unit| (*unit).to_owned()).collect();
+        let units: Vec<String> = ["a", "b", "c", "d", "e"]
+            .iter()
+            .map(|unit| (*unit).to_owned())
+            .collect();
         let mut tried = Vec::new();
         // Removing `c` or `e` breaks the build.
         let mut attempt = |remove: &BTreeSet<String>| {
@@ -669,7 +834,10 @@ mod tests {
             Ok(!remove.contains("c") && !remove.contains("e"))
         };
         let kept = narrow(&units, &mut attempt, &|_| {}).unwrap();
-        assert_eq!(kept, BTreeSet::from(["a".to_owned(), "b".to_owned(), "d".to_owned()]));
+        assert_eq!(
+            kept,
+            BTreeSet::from(["a".to_owned(), "b".to_owned(), "d".to_owned()])
+        );
         assert!(tried.len() <= 2 * units.len(), "{tried:?}");
 
         let mut never = |_: &BTreeSet<String>| Ok(false);
