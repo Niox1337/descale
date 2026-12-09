@@ -8,6 +8,7 @@ mod layout;
 mod orphans;
 mod render;
 mod report;
+mod seed;
 mod worktree;
 
 use std::env;
@@ -15,7 +16,7 @@ use std::process::ExitCode;
 
 use clap::Parser;
 
-use crate::cli::{Cli, Command};
+use crate::cli::{Cli, Command, WorktreeCommand};
 use crate::error::Error;
 
 fn main() -> ExitCode {
@@ -37,6 +38,15 @@ fn run(command: Command) -> Result<(), Error> {
                 source,
             })?;
             report::run(&dir)
+        }
+        Command::Worktree {
+            command: WorktreeCommand::Seed { source, dry_run },
+        } => {
+            let dir = env::current_dir().map_err(|source| Error::Io {
+                context: "failed to read the current directory".to_owned(),
+                source,
+            })?;
+            seed::run(&dir, &source, dry_run)
         }
         other => Err(Error::NotImplemented(other.to_string())),
     }

@@ -7,6 +7,7 @@ use anstyle::{AnsiColor, Style};
 
 use crate::analysis::{Analysis, Measured};
 use crate::orphans::{Certainty, Orphan};
+use crate::seed::Summary;
 
 /// Maximum number of crates listed in the duplication table.
 const TOP_CRATES: usize = 10;
@@ -85,6 +86,68 @@ pub fn render(report: &Report<'_>, color: bool) -> String {
             out,
             "\n{count} {noun} could not be read, so the numbers above may be too low."
         );
+    }
+    out
+}
+
+/// Renders the outcome of `descale worktree seed`.
+pub fn seed_summary(summary: &Summary, home: Option<&Path>, color: bool) -> String {
+    let styles = Styles::new(color);
+    let mut out = String::new();
+    let source = display_path(&summary.source, home);
+    let destination = display_path(&summary.destination, home);
+    let units = summary.units;
+    let noun = if units == 1 { "dependency build" } else { "dependency builds" };
+
+    let headline = if summary.dry_run {
+        format!("Would seed {destination} from {source}")
+    } else {
+        format!(
+            "Seeded {destination} from {source} in {:.1} s",
+            summary.elapsed.as_secs_f64()
+        )
+    };
+    let _ = writeln!(out, "{}", styles.paint(styles.headline, &headline));
+
+    let stats = &summary.stats;
+    if units == 0 {
+        let _ = writeln!(out, "  Nothing to clone, the destination has every dependency build the source has.");
+    } else if summary.dry_run {
+        let _ = writeln!(out, "  {units} {noun}, {}", format_bytes(stats.total()));
+    } else if stats.copied_bytes == 0 {
+        let _ = writeln!(
+            out,
+            "  {units} {noun}, {} cloned with copy-on-write, no extra disk space used",
+            format_bytes(stats.cloned_bytes)
+        );
+    } else if stats.cloned_bytes == 0 {
+        let _ = writeln!(
+            out,
+            "  {units} {noun}, {} copied because this file system cannot share blocks",
+            format_bytes(stats.copied_bytes)
+        );
+        let _ = writeln!(out, "  The first build is still faster, but disk use grows by the copied size.");
+    } else {
+        let _ = writeln!(
+            out,
+            "  {units} {noun}, {} cloned and {} copied",
+            format_bytes(stats.cloned_bytes),
+            format_bytes(stats.copied_bytes)
+        );
+    }
+    if !summary.workspace_packages.is_empty() {
+        let count = summary.workspace_packages.len();
+        let _ = writeln!(
+            out,
+            "  Left out {count} workspace package{}, which Cargo recompiles anyway",
+            if count == 1 { "" } else { "s" }
+        );
+    }
+    if summary.present > 0 {
+        let _ = writeln!(out, "  Kept {} build(s) the destination already had", summary.present);
+    }
+    if !summary.dry_run && units > 0 {
+        let _ = writeln!(out, "\nRun cargo build in {destination} to compile only the workspace crates.");
     }
     out
 }

@@ -54,10 +54,13 @@ pub enum CacheCommand {
 
 #[derive(Debug, Subcommand)]
 pub enum WorktreeCommand {
-    /// Seed this worktree's target/ from another worktree with copy-on-write.
+    /// Clone the compiled dependencies of another worktree into this one with copy-on-write.
     Seed {
-        /// Path to the worktree whose target/ is reused.
+        /// Path to the worktree whose build directory is reused.
         source: PathBuf,
+        /// Show what would be cloned without writing anything.
+        #[arg(long)]
+        dry_run: bool,
     },
 }
 
@@ -88,8 +91,12 @@ impl fmt::Display for Command {
                 }
             },
             Self::Worktree { command } => match command {
-                WorktreeCommand::Seed { source } => {
-                    write!(f, "worktree seed {}", source.display())
+                WorktreeCommand::Seed { source, dry_run } => {
+                    write!(f, "worktree seed {}", source.display())?;
+                    if *dry_run {
+                        f.write_str(" --dry-run")?;
+                    }
+                    Ok(())
                 }
             },
         }

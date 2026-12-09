@@ -76,15 +76,7 @@ pub fn run(dir: &Path) -> Result<(), Error> {
 
     let orphans = orphans::find(&worktrees, &configured, &mut walker);
     let analysis = analysis::analyze(&measured);
-    let home_variables = if cfg!(windows) {
-        ["USERPROFILE", "HOME"]
-    } else {
-        ["HOME", "USERPROFILE"]
-    };
-    let home = home_variables
-        .into_iter()
-        .find_map(env::var_os)
-        .map(PathBuf::from);
+    let home = home_directory();
     let report = Report {
         measured: &measured,
         analysis: &analysis,
@@ -103,6 +95,16 @@ pub fn run(dir: &Path) -> Result<(), Error> {
         }),
         _ => Ok(()),
     }
+}
+
+/// The home directory of the current user, used to shorten printed paths.
+pub fn home_directory() -> Option<PathBuf> {
+    let variables = if cfg!(windows) {
+        ["USERPROFILE", "HOME"]
+    } else {
+        ["HOME", "USERPROFILE"]
+    };
+    variables.into_iter().find_map(env::var_os).map(PathBuf::from)
 }
 
 /// Returns the directories of one workspace with their canonical paths, each distinct location once.
