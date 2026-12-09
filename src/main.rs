@@ -4,6 +4,7 @@ mod cli;
 mod disk;
 mod error;
 mod layout;
+mod orphans;
 mod worktree;
 
 use std::process::ExitCode;

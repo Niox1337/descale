@@ -256,6 +256,22 @@ impl Scanner<'_> {
     }
 }
 
+/// Whether `dir` looks like the root of a Cargo target or build directory.
+pub fn looks_like_build_dir(dir: &Path) -> bool {
+    if dir.join(".rustc_info.json").is_file() {
+        return true;
+    }
+    if !dir.join("CACHEDIR.TAG").is_file() {
+        return false;
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        return false;
+    };
+    entries
+        .filter_map(Result::ok)
+        .any(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()) && is_profile_root(&entry.path()))
+}
+
 fn is_profile_root(dir: &Path) -> bool {
     PROFILE_MARKERS
         .iter()
