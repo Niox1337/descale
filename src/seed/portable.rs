@@ -220,7 +220,7 @@ mod tests {
     use std::fs;
     use std::path::PathBuf;
 
-    use super::{keeps_build_path, Checker, SourceTree, Verdict};
+    use super::{Checker, SourceTree, Verdict, keeps_build_path};
 
     /// A source worktree with the package `pkg` at `crates/pkg`, whose unit directory
     /// `unit` holds a dep-info file listing `sources` and a fingerprint that watches `watched`.

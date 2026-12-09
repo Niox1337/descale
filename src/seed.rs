@@ -727,7 +727,7 @@ mod tests {
     use std::path::Path;
 
     use super::portable::{Checker, SourceTree};
-    use super::{execute, matching_worktree, Action, Summary};
+    use super::{Action, Summary, execute, matching_worktree};
     use crate::cargo_dirs::BuildDirs;
     use crate::worktree::Worktree;
 
@@ -821,21 +821,31 @@ mod tests {
         assert_eq!(summary.units, 2);
         assert_eq!(summary.local_packages.len(), 1);
         assert!(summary.local_packages.contains("my-app"));
-        assert!(destination
-            .join(format!("debug/build/serde/{HASH}/out/libserde.rlib"))
-            .is_file());
-        assert!(destination
-            .join(format!("debug/deps/libsyn-{HASH}.rlib"))
-            .is_file());
-        assert!(destination
-            .join(format!("debug/.fingerprint/syn-{HASH}/lib-syn"))
-            .is_file());
-        assert!(!destination
-            .join(format!("debug/build/my-app/{HASH}"))
-            .exists());
-        assert!(!destination
-            .join(format!("debug/deps/libmy_app-{OTHER_HASH}.rlib"))
-            .exists());
+        assert!(
+            destination
+                .join(format!("debug/build/serde/{HASH}/out/libserde.rlib"))
+                .is_file()
+        );
+        assert!(
+            destination
+                .join(format!("debug/deps/libsyn-{HASH}.rlib"))
+                .is_file()
+        );
+        assert!(
+            destination
+                .join(format!("debug/.fingerprint/syn-{HASH}/lib-syn"))
+                .is_file()
+        );
+        assert!(
+            !destination
+                .join(format!("debug/build/my-app/{HASH}"))
+                .exists()
+        );
+        assert!(
+            !destination
+                .join(format!("debug/deps/libmy_app-{OTHER_HASH}.rlib"))
+                .exists()
+        );
         assert!(!destination.join("debug/my-app").exists());
         assert!(!destination.join("debug/incremental").exists());
         assert_eq!(summary.stats.total(), 4_000 + 100 + 3_000);
@@ -877,12 +887,16 @@ mod tests {
         assert_eq!(summary.units, 1);
         assert_eq!(summary.path_dependent, 1);
         assert_eq!(summary.source_units, 2);
-        assert!(destination
-            .join(format!("debug/build/plain/{HASH}"))
-            .is_dir());
-        assert!(!destination
-            .join(format!("debug/build/cmake-lib/{HASH}"))
-            .exists());
+        assert!(
+            destination
+                .join(format!("debug/build/plain/{HASH}"))
+                .is_dir()
+        );
+        assert!(
+            !destination
+                .join(format!("debug/build/cmake-lib/{HASH}"))
+                .exists()
+        );
     }
 
     #[test]
@@ -956,15 +970,21 @@ mod tests {
 
         assert_eq!(summary.units, 1);
         assert_eq!(summary.present, 1);
-        assert!(destination
-            .join(format!("debug/build/serde/{HASH}/out/local"))
-            .is_file());
-        assert!(!destination
-            .join(format!("debug/build/serde/{HASH}/out/a"))
-            .exists());
-        assert!(destination
-            .join(format!("debug/build/rand/{HASH}/out/b"))
-            .is_file());
+        assert!(
+            destination
+                .join(format!("debug/build/serde/{HASH}/out/local"))
+                .is_file()
+        );
+        assert!(
+            !destination
+                .join(format!("debug/build/serde/{HASH}/out/a"))
+                .exists()
+        );
+        assert!(
+            destination
+                .join(format!("debug/build/rand/{HASH}/out/b"))
+                .is_file()
+        );
     }
 
     #[test]
@@ -1064,12 +1084,16 @@ mod tests {
 
         assert_eq!(summary.units, 1);
         assert!(summary.local_packages.contains("helper"));
-        assert!(destination
-            .join(format!("debug/build/serde/{OTHER_HASH}"))
-            .is_dir());
-        assert!(!destination
-            .join(format!("debug/build/helper/{HASH}"))
-            .exists());
+        assert!(
+            destination
+                .join(format!("debug/build/serde/{OTHER_HASH}"))
+                .is_dir()
+        );
+        assert!(
+            !destination
+                .join(format!("debug/build/helper/{HASH}"))
+                .exists()
+        );
     }
 
     #[test]
@@ -1258,15 +1282,21 @@ mod tests {
 
         execute(&[], &destination, &mut Summary::default());
 
-        assert!(!destination
-            .join(format!("debug/build/clap/{HASH}.descale-partial"))
-            .exists());
-        assert!(!destination
-            .join("debug/deps/libx-0123456789abcdef.rlib.descale-partial")
-            .exists());
-        assert!(destination
-            .join(format!("debug/build/clap/{OTHER_HASH}/out/keep"))
-            .is_file());
+        assert!(
+            !destination
+                .join(format!("debug/build/clap/{HASH}.descale-partial"))
+                .exists()
+        );
+        assert!(
+            !destination
+                .join("debug/deps/libx-0123456789abcdef.rlib.descale-partial")
+                .exists()
+        );
+        assert!(
+            destination
+                .join(format!("debug/build/clap/{OTHER_HASH}/out/keep"))
+                .is_file()
+        );
     }
 
     #[test]
@@ -1298,8 +1328,10 @@ mod tests {
         assert_eq!(summary.units, 2);
         assert_eq!(summary.local_units, 1);
         assert!(summary.local_packages.is_empty());
-        assert!(destination
-            .join(format!("debug/build/my-app/{HASH}"))
-            .is_dir());
+        assert!(
+            destination
+                .join(format!("debug/build/my-app/{HASH}"))
+                .is_dir()
+        );
     }
 }

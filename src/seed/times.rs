@@ -6,7 +6,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use super::{canonical, normalize, Summary};
+use super::{Summary, canonical, normalize};
 
 /// Prepares the modification times in the destination so that Cargo's own check finds the
 /// cloned units of the worktree's packages up to date exactly when their sources are.

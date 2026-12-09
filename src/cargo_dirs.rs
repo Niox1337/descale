@@ -445,7 +445,11 @@ fn parse_local_packages(json: &[u8], root: &Path) -> Result<LocalPackages, Error
             let name = name.replace('-', "_");
             if let Some(dir) = manifest.as_deref().and_then(Path::parent) {
                 found.dirs.push(dir.to_path_buf());
-                found.roots.entry(name.clone()).or_default().push(dir.to_path_buf());
+                found
+                    .roots
+                    .entry(name.clone())
+                    .or_default()
+                    .push(dir.to_path_buf());
             }
             found.names.insert(name);
         }
