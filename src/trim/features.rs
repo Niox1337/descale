@@ -160,6 +160,7 @@ pub struct Reference<'a> {
 
 /// Reasons a feature is kept although no code names what it gates.
 pub const PLATFORM: &str = "its effect depends on the platform";
+pub const GLOB: &str = "it re-exports names the scan cannot list";
 pub const SWITCH: &str = "turning it off switches to other code";
 
 /// Classifies `feature` from what the source and the workspace code show.
@@ -208,6 +209,9 @@ pub fn classify(
     }
     if evidence.opaque_impls > 0 {
         return Status::Unknown("it gates trait implementations");
+    }
+    if evidence.opaque_exports > 0 {
+        return Status::Unknown(GLOB);
     }
     if !evidence.items.is_empty() {
         return Status::Unused {
@@ -709,6 +713,7 @@ mod tests {
                 .collect(),
             private_code,
             opaque_impls,
+            opaque_exports: 0,
         };
         let net = evidence(
             &[("net", ItemKind::Path), ("TcpStream", ItemKind::Path)],
@@ -741,6 +746,15 @@ mod tests {
         assert_eq!(
             classify(&table, "tls", None, &reference),
             Status::Structural
+        );
+
+        let glob = Evidence {
+            opaque_exports: 1,
+            ..Evidence::default()
+        };
+        assert_eq!(
+            classify(&table, "tls", Some(&glob), &reference),
+            Status::Unknown(super::GLOB)
         );
 
         let hidden = evidence(&[("Watcher", ItemKind::Path)], 0, 0);

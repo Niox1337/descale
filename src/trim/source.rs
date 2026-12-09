@@ -33,6 +33,9 @@ pub struct Evidence {
     pub private_code: usize,
     /// Trait implementations that only exist with the feature and name no item of it.
     pub opaque_impls: usize,
+    /// Glob re-exports that only exist with the feature, such as `pub use macros_crate::*`, which
+    /// make names public that the scan cannot list.
+    pub opaque_exports: usize,
 }
 
 /// The evidence for every feature mentioned in the source of one crate.
@@ -1007,6 +1010,11 @@ impl Scanner {
                     for name in use_names(tokens, i + 1, stop) {
                         self.record(&name, ItemKind::Path, &record_gates);
                     }
+                    if (i + 1..stop).any(|k| tokens.is_punct(k, '*')) {
+                        for feature in &record_gates {
+                            self.evidence(feature).opaque_exports += 1;
+                        }
+                    }
                 } else if !own.is_empty() {
                     self.private(own);
                 }
@@ -1583,6 +1591,27 @@ mod tests {
             "items of a private module are not public"
         );
         assert_eq!(map.features["udp"].private_code, 1);
+    }
+
+    #[test]
+    fn gated_glob_reexports_are_opaque() {
+        let temp = tempfile::tempdir().unwrap();
+        fs::write(
+            temp.path().join("lib.rs"),
+            r#"
+            #[cfg(feature = "macros")]
+            pub use serde_with_macros::*;
+            #[cfg(feature = "named")]
+            pub use helper::{Thing, other::Item};
+            #[cfg(feature = "local")]
+            use helper::*;
+            "#,
+        )
+        .unwrap();
+        let map = scan(&temp.path().join("lib.rs"), &[], &[]);
+        assert_eq!(map.features["macros"].opaque_exports, 1);
+        assert_eq!(map.features["named"].opaque_exports, 0);
+        assert_eq!(map.features["local"].opaque_exports, 0, "not public");
     }
 
     #[test]
