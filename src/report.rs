@@ -1,13 +1,13 @@
 //! The `descale report` command.
 
 use std::env;
-use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::thread;
 
 use crate::analysis::{self, Measured};
 use crate::cargo_dirs::{self, BuildDirs};
 use crate::disk::Walker;
+use crate::context::{Context, Outcome};
 use crate::error::Error;
 use crate::layout::{self, DirUsage};
 use crate::orphans;
@@ -18,7 +18,8 @@ use crate::worktree::{self, Worktree};
 const METADATA_PARALLELISM: usize = 8;
 
 /// Audits the build directories of every worktree of the repository containing `dir` and prints the result.
-pub fn run(dir: &Path) -> Result<(), Error> {
+pub fn run(ctx: &Context) -> Result<Outcome, Error> {
+    let dir = ctx.dir.as_path();
     let worktrees: Vec<Worktree> = worktree::list(dir)?
         .into_iter()
         .filter(|worktree| !worktree.bare)
@@ -86,15 +87,14 @@ pub fn run(dir: &Path) -> Result<(), Error> {
         home: home.as_deref(),
     };
 
-    let text = render::render(&report, true);
-    let mut stdout = anstream::stdout().lock();
-    match stdout.write_all(text.as_bytes()).and_then(|()| stdout.flush()) {
-        Err(source) if source.kind() != io::ErrorKind::BrokenPipe => Err(Error::Io {
-            context: "failed to write the report".to_owned(),
-            source,
-        }),
-        _ => Ok(()),
-    }
+    let text = if ctx.json {
+        render::report_json(&report)
+    } else {
+        render::render(&report, true)
+    };
+    crate::ui::print(&text)?;
+    let findings = analysis.duplicated > 0 || !orphans.is_empty();
+    Ok(if findings { Outcome::Findings } else { Outcome::Clean })
 }
 
 /// The home directory of the current user, used to shorten printed paths.

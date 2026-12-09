@@ -1,9 +1,25 @@
 //! Shared helpers for terminal output.
 
 use std::fmt::Write as _;
+use std::io::{self, Write as _};
 use std::path::Path;
 
 use anstyle::{AnsiColor, Style};
+
+use crate::error::Error;
+
+/// Writes `text` to standard output, removing colors when it is not a terminal.
+/// A closed pipe ends the output quietly.
+pub fn print(text: &str) -> Result<(), Error> {
+    let mut stdout = anstream::stdout().lock();
+    match stdout.write_all(text.as_bytes()).and_then(|()| stdout.flush()) {
+        Err(source) if source.kind() != io::ErrorKind::BrokenPipe => Err(Error::Io {
+            context: "failed to write to standard output".to_owned(),
+            source,
+        }),
+        _ => Ok(()),
+    }
+}
 
 /// Formats a byte count with decimal units.
 pub fn format_bytes(bytes: u64) -> String {

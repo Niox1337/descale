@@ -1,6 +1,5 @@
 //! Command line interface definition.
 
-use std::fmt;
 use std::path::PathBuf;
 
 use clap::{Parser, Subcommand};
@@ -9,6 +8,12 @@ use clap::{Parser, Subcommand};
 #[derive(Debug, Parser)]
 #[command(name = "descale", version, about, long_about = None)]
 pub struct Cli {
+    /// Print one JSON document instead of text.
+    #[arg(long, global = true)]
+    pub json: bool,
+    /// Exit with status 2 when a command finds something to act on.
+    #[arg(long, global = true)]
+    pub strict: bool,
     #[command(subcommand)]
     pub command: Command,
 }
@@ -17,11 +22,11 @@ pub struct Cli {
 pub enum Command {
     /// Audit build directory disk usage and duplication across git worktrees.
     Report,
-    /// Show duplicate crate versions and heavy dependency subtrees.
+    /// Show duplicate crate versions and which dependencies weigh the most.
     Deps,
     /// Find Cargo features that are enabled but never used.
     Trim {
-        /// Print the proposed Cargo.toml changes without writing them.
+        /// Print the proposed Cargo.toml changes without writing them. This is the default.
         #[arg(long, conflicts_with = "fix")]
         dry_run: bool,
         /// Rewrite Cargo.toml, verify the result and roll back on failure.
@@ -43,12 +48,22 @@ pub enum Command {
 #[derive(Debug, Subcommand)]
 pub enum CacheCommand {
     /// Explain why cargo, clippy and rust-analyzer invalidate each other's builds.
-    Why,
+    Why {
+        /// Only look at this package.
+        #[arg(long, short)]
+        package: Option<String>,
+    },
     /// Remove stale artifacts while keeping warm dependencies.
     Sweep {
         /// List what would be removed without deleting anything.
         #[arg(long)]
         dry_run: bool,
+        /// Remove without asking for confirmation.
+        #[arg(long, short)]
+        yes: bool,
+        /// Incremental data not touched for this many days counts as stale.
+        #[arg(long, default_value_t = 14, value_name = "DAYS")]
+        max_age: u64,
     },
 }
 
@@ -62,45 +77,6 @@ pub enum WorktreeCommand {
         #[arg(long)]
         dry_run: bool,
     },
-}
-
-/// Formats the command as it would be typed after `descale`.
-impl fmt::Display for Command {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Report => f.write_str("report"),
-            Self::Deps => f.write_str("deps"),
-            Self::Trim { dry_run, fix } => {
-                f.write_str("trim")?;
-                if *dry_run {
-                    f.write_str(" --dry-run")?;
-                }
-                if *fix {
-                    f.write_str(" --fix")?;
-                }
-                Ok(())
-            }
-            Self::Cache { command } => match command {
-                CacheCommand::Why => f.write_str("cache why"),
-                CacheCommand::Sweep { dry_run } => {
-                    f.write_str("cache sweep")?;
-                    if *dry_run {
-                        f.write_str(" --dry-run")?;
-                    }
-                    Ok(())
-                }
-            },
-            Self::Worktree { command } => match command {
-                WorktreeCommand::Seed { source, dry_run } => {
-                    write!(f, "worktree seed {}", source.display())?;
-                    if *dry_run {
-                        f.write_str(" --dry-run")?;
-                    }
-                    Ok(())
-                }
-            },
-        }
-    }
 }
 
 #[cfg(test)]
@@ -121,15 +97,14 @@ mod tests {
     }
 
     #[test]
-    fn display_round_trips_through_parser() {
-        let args = ["descale", "cache", "sweep", "--dry-run"];
-        let cli = Cli::try_parse_from(args).unwrap();
+    fn global_flags_apply_to_every_command() {
+        let cli = Cli::try_parse_from(["descale", "cache", "sweep", "--json", "--strict"]).unwrap();
+        assert!(cli.json && cli.strict);
         assert!(matches!(
             cli.command,
             Command::Cache {
-                command: CacheCommand::Sweep { dry_run: true }
+                command: CacheCommand::Sweep { dry_run: false, yes: false, max_age: 14 }
             }
         ));
-        assert_eq!(cli.command.to_string(), args[1..].join(" "));
     }
 }

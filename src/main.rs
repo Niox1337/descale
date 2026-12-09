@@ -2,6 +2,8 @@ mod analysis;
 mod cargo_dirs;
 mod cli;
 mod clone;
+mod context;
+mod deps;
 mod disk;
 mod error;
 mod layout;
@@ -9,7 +11,10 @@ mod orphans;
 mod render;
 mod report;
 mod seed;
+mod sweep;
+mod trim;
 mod ui;
+mod why;
 mod worktree;
 
 use std::env;
@@ -17,13 +22,16 @@ use std::process::ExitCode;
 
 use clap::Parser;
 
-use crate::cli::{Cli, Command, WorktreeCommand};
+use crate::cli::{CacheCommand, Cli, Command, WorktreeCommand};
+use crate::context::{Context, Outcome};
 use crate::error::Error;
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
-    match run(cli.command) {
-        Ok(()) => ExitCode::SUCCESS,
+    let strict = cli.strict;
+    match run(cli) {
+        Ok(Outcome::Findings) if strict => ExitCode::from(2),
+        Ok(_) => ExitCode::SUCCESS,
         Err(err) => {
             eprintln!("error: {err}");
             ExitCode::FAILURE
@@ -31,24 +39,25 @@ fn main() -> ExitCode {
     }
 }
 
-fn run(command: Command) -> Result<(), Error> {
-    match command {
-        Command::Report => {
-            let dir = env::current_dir().map_err(|source| Error::Io {
-                context: "failed to read the current directory".to_owned(),
-                source,
-            })?;
-            report::run(&dir)
-        }
+fn run(cli: Cli) -> Result<Outcome, Error> {
+    let dir = env::current_dir().map_err(|source| Error::Io {
+        context: "failed to read the current directory".to_owned(),
+        source,
+    })?;
+    let ctx = Context {
+        dir,
+        json: cli.json,
+    };
+    match cli.command {
+        Command::Report => report::run(&ctx),
+        Command::Deps => deps::run(&ctx),
+        Command::Trim { dry_run, fix } => trim::run(&ctx, dry_run, fix),
+        Command::Cache { command } => match command {
+            CacheCommand::Why { package } => why::run(&ctx, package.as_deref()),
+            CacheCommand::Sweep { dry_run, yes, max_age } => sweep::run(&ctx, dry_run, yes, max_age),
+        },
         Command::Worktree {
             command: WorktreeCommand::Seed { source, dry_run },
-        } => {
-            let dir = env::current_dir().map_err(|source| Error::Io {
-                context: "failed to read the current directory".to_owned(),
-                source,
-            })?;
-            seed::run(&dir, &source, dry_run)
-        }
-        other => Err(Error::NotImplemented(other.to_string())),
+        } => seed::run(&ctx, &source, dry_run),
     }
 }

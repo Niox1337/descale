@@ -4,13 +4,13 @@
 //! first build of the new worktree only compiles the packages of the workspace itself.
 
 use std::collections::BTreeSet;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use crate::cargo_dirs::{self, BuildDirs};
 use crate::clone::{self, Stats};
 use crate::disk::Walker;
+use crate::context::{Context, Outcome};
 use crate::error::Error;
 use crate::layout;
 use crate::render;
@@ -40,7 +40,8 @@ struct Action {
 }
 
 /// Seeds the worktree that contains `dir` from the worktree at `source`.
-pub fn run(dir: &Path, source: &Path, dry_run: bool) -> Result<(), Error> {
+pub fn run(ctx: &Context, source: &Path, dry_run: bool) -> Result<Outcome, Error> {
+    let dir = ctx.dir.as_path();
     let worktrees: Vec<Worktree> = worktree::list(dir)?
         .into_iter()
         .filter(|worktree| !worktree.bare)
@@ -69,16 +70,14 @@ pub fn run(dir: &Path, source: &Path, dry_run: bool) -> Result<(), Error> {
     }
     summary.elapsed = started.elapsed();
 
-    let home = crate::report::home_directory();
-    let text = render::seed_summary(&summary, home.as_deref(), true);
-    let mut stdout = anstream::stdout().lock();
-    match stdout.write_all(text.as_bytes()).and_then(|()| stdout.flush()) {
-        Err(source) if source.kind() != std::io::ErrorKind::BrokenPipe => Err(Error::Io {
-            context: "failed to write the summary".to_owned(),
-            source,
-        }),
-        _ => Ok(()),
-    }
+    let text = if ctx.json {
+        render::seed_json(&summary)
+    } else {
+        let home = crate::report::home_directory();
+        render::seed_summary(&summary, home.as_deref(), true)
+    };
+    crate::ui::print(&text)?;
+    Ok(Outcome::Clean)
 }
 
 fn context(worktree: &Path, err: Error) -> Error {

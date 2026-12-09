@@ -6,7 +6,7 @@ use std::io;
 #[derive(Debug)]
 pub enum Error {
     /// The requested command exists in the interface but has no implementation.
-    NotImplemented(String),
+    NotImplemented(&'static str),
     /// A git command failed, usually because the directory is not inside a repository.
     Git(String),
     /// A seed request that cannot be carried out.

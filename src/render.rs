@@ -3,6 +3,8 @@
 use std::fmt::Write as _;
 use std::path::Path;
 
+use serde_json::{Value, json};
+
 use crate::analysis::{Analysis, Measured};
 use crate::orphans::{Certainty, Orphan};
 use crate::seed::Summary;
@@ -96,6 +98,93 @@ pub fn render(report: &Report<'_>, color: bool) -> String {
         );
     }
     out
+}
+
+/// Renders the report as a JSON document.
+pub fn report_json(report: &Report<'_>) -> String {
+    let worktrees: Vec<Value> = report
+        .measured
+        .iter()
+        .zip(&report.analysis.rows)
+        .map(|(measured, row)| {
+            json!({
+                "path": measured.worktree.path.display().to_string(),
+                "branch": measured.worktree.branch,
+                "detached": measured.worktree.detached,
+                "build_bytes": row.bytes,
+                "incremental_bytes": row.incremental,
+                "duplicated_bytes": row.duplicated,
+                "shares_directory_with": measured
+                    .shared_with
+                    .map(|other| report.measured[other].worktree.path.display().to_string()),
+            })
+        })
+        .collect();
+    let crates: Vec<Value> = report
+        .analysis
+        .crates
+        .iter()
+        .map(|krate| json!({"name": krate.name, "copies": krate.copies, "duplicated_bytes": krate.wasted}))
+        .collect();
+    let stale: Vec<Value> = report
+        .orphans
+        .iter()
+        .map(|orphan| {
+            json!({
+                "path": orphan.path.display().to_string(),
+                "bytes": orphan.bytes,
+                "built_from": orphan.source.display().to_string(),
+                "state": match orphan.certainty {
+                    Certainty::Removed => "worktree_removed",
+                    Certainty::SourcesGone => "sources_deleted",
+                },
+            })
+        })
+        .collect();
+    let skipped: Vec<Value> = report
+        .skipped
+        .iter()
+        .map(|skipped| json!({"path": skipped.path.display().to_string(), "reason": skipped.reason}))
+        .collect();
+    let document = json!({
+        "command": "report",
+        "schema": 1,
+        "total_bytes": report.analysis.total,
+        "duplicated_bytes": report.analysis.duplicated,
+        "incremental_bytes": report.analysis.incremental,
+        "stale_bytes": report.orphans.iter().map(|orphan| orphan.bytes).sum::<u64>(),
+        "worktrees": worktrees,
+        "duplicated_crates": crates,
+        "stale_directories": stale,
+        "skipped": skipped,
+        "unreadable_entries": report.unreadable,
+    });
+    to_json_text(&document)
+}
+
+/// Renders the outcome of `descale worktree seed` as a JSON document.
+pub fn seed_json(summary: &Summary) -> String {
+    let document = json!({
+        "command": "worktree seed",
+        "schema": 1,
+        "source": summary.source.display().to_string(),
+        "destination": summary.destination.display().to_string(),
+        "dry_run": summary.dry_run,
+        "dependency_builds": summary.units,
+        "cloned_bytes": summary.stats.cloned_bytes,
+        "copied_bytes": summary.stats.copied_bytes,
+        "already_present": summary.present,
+        "left_out_workspace_packages": summary.workspace_packages,
+        "seconds": summary.elapsed.as_secs_f64(),
+    });
+    to_json_text(&document)
+}
+
+/// Pretty prints a JSON document followed by a newline.
+pub fn to_json_text(document: &Value) -> String {
+    let mut text = serde_json::to_string_pretty(document).unwrap_or_default();
+    text.push('\n');
+    text
 }
 
 /// Renders the outcome of `descale worktree seed`.
