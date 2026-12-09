@@ -2,7 +2,16 @@
 
 use std::collections::HashSet;
 use std::fs::{self, Metadata};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+/// A directory entry returned by [`Walker::children`].
+#[derive(Debug, Clone)]
+pub struct Child {
+    pub name: String,
+    pub path: PathBuf,
+    /// True for real directories only, symlinks are never directories here.
+    pub is_dir: bool,
+}
 
 /// Measures disk usage and remembers hard linked files so each is counted once.
 #[derive(Debug, Default)]
@@ -20,6 +29,27 @@ impl Walker {
     /// Number of entries that could not be inspected so far.
     pub fn unreadable(&self) -> u64 {
         self.unreadable
+    }
+
+    /// Lists the entries of a directory sorted by name, or nothing when it cannot be read.
+    pub fn children(&mut self, dir: &Path) -> Vec<Child> {
+        let Ok(entries) = fs::read_dir(dir) else {
+            self.unreadable += 1;
+            return Vec::new();
+        };
+        let mut children = Vec::new();
+        for entry in entries {
+            match entry.and_then(|entry| Ok((entry.file_name(), entry.path(), entry.file_type()?))) {
+                Ok((name, path, file_type)) => children.push(Child {
+                    name: name.to_string_lossy().into_owned(),
+                    path,
+                    is_dir: file_type.is_dir(),
+                }),
+                Err(_) => self.unreadable += 1,
+            }
+        }
+        children.sort_by(|a, b| a.name.cmp(&b.name));
+        children
     }
 
     /// Bytes allocated by `path` and everything below it, without following symlinks.

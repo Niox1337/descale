@@ -2,6 +2,7 @@ mod cargo_dirs;
 mod cli;
 mod disk;
 mod error;
+mod layout;
 mod worktree;
 
 use std::process::ExitCode;
