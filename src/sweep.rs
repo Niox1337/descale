@@ -6,7 +6,7 @@
 //! The Cargo locks of a profile directory are held while anything inside it is removed.
 
 mod incremental;
-mod lock;
+pub(crate) mod lock;
 mod output;
 mod remove;
 mod versions;

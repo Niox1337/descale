@@ -14,6 +14,7 @@ use crate::context::{Context, Outcome};
 use crate::error::Error;
 use crate::layout;
 use crate::render;
+use crate::sweep::lock::{self, Held};
 use crate::worktree::{self, Worktree};
 
 /// What a seed run did or would do.
@@ -72,6 +73,11 @@ pub fn run(ctx: &Context, source: &Path, dry_run: bool) -> Result<Outcome, Error
         ..Summary::default()
     };
     let started = Instant::now();
+    let _locks = if dry_run {
+        None
+    } else {
+        Some(lock_builds(&source_dirs, &destination_dirs)?)
+    };
     let actions = plan(&source_dirs, &destination_dirs, &mut summary)?;
     if !dry_run {
         execute(&actions, &mut summary)?;
@@ -86,6 +92,19 @@ pub fn run(ctx: &Context, source: &Path, dry_run: bool) -> Result<Outcome, Error
     };
     crate::ui::print(&text)?;
     Ok(Outcome::Clean)
+}
+
+/// Takes the Cargo locks of both build directories so no build runs while units are cloned.
+fn lock_builds(source: &BuildDirs, destination: &BuildDirs) -> Result<(Held, Held), Error> {
+    let take = |dirs: &BuildDirs, role: &str| {
+        lock::lock_existing(&layout::profile_roots(&dirs.build)).map_err(|busy| {
+            Error::Seed(format!(
+                "Cargo is using the build directory of the {role} worktree ({}), try again when it has finished",
+                busy.reason()
+            ))
+        })
+    };
+    Ok((take(source, "source")?, take(destination, "destination")?))
 }
 
 fn context(worktree: &Path, err: Error) -> Error {
