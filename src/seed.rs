@@ -99,6 +99,14 @@ pub fn run(ctx: &Context, source: &Path, dry_run: bool, workspace: bool) -> Resu
         return Err(Error::Seed("the source is the worktree to seed".to_owned()));
     }
 
+    for worktree in [destination, source] {
+        if !worktree.path.join("Cargo.toml").is_file() {
+            return Err(Error::Seed(format!(
+                "{} has no Cargo.toml at its root, seed works on workspaces at the root of a worktree",
+                worktree.path.display()
+            )));
+        }
+    }
     let mut source_dirs =
         cargo_dirs::resolve(&source.path).map_err(|err| context(&source.path, err))?;
     let mut destination_dirs =

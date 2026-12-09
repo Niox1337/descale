@@ -383,3 +383,35 @@ fn refuses_while_cargo_builds_in_the_destination() {
         "{stderr}"
     );
 }
+
+#[test]
+fn explains_that_the_workspace_must_be_at_the_root_of_the_worktree() {
+    let temp = tempfile::tempdir().unwrap();
+    let repo = temp.path().join("repo");
+    write(&repo, "rust/Cargo.toml", "[workspace]\n");
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-q", "-m", "initial"]);
+    let feature = temp.path().join("repo-feature");
+    git(
+        &repo,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            feature.to_str().unwrap(),
+            "-b",
+            "feature",
+        ],
+    );
+
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_descale"))
+        .current_dir(feature.join("rust"))
+        .args(["worktree", "seed", repo.to_str().unwrap()])
+        .output()
+        .unwrap();
+
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("has no Cargo.toml at its root"), "{stderr}");
+}
