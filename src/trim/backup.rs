@@ -215,6 +215,13 @@ pub fn recover(root: &Path) -> Result<Option<String>, Error> {
             _ => {}
         }
     }
+    if let Some((_, _, path)) = entries.iter().find(|(_, _, path)| !path.starts_with(root)) {
+        return Err(Error::Trim(format!(
+            "the backup in {} names {}, which is outside the workspace, delete the backup directory after checking it",
+            dir.display(),
+            path.display()
+        )));
+    }
     for (exists, index, path) in entries {
         let bytes = if exists {
             Some(
@@ -289,6 +296,20 @@ mod tests {
         fs::write(&manifest, "kept").unwrap();
         backup.keep();
         assert_eq!(fs::read_to_string(&manifest).unwrap(), "kept");
+    }
+
+    #[test]
+    fn a_journal_never_restores_files_outside_the_workspace() {
+        let temp = tempfile::tempdir().unwrap();
+        let workspace = temp.path().join("work");
+        fs::create_dir_all(&workspace).unwrap();
+        let outside = temp.path().join("outside.toml");
+        fs::write(&outside, "original").unwrap();
+        let backup = Backup::journaled(std::slice::from_ref(&outside), &workspace).unwrap();
+        fs::write(&outside, "edited").unwrap();
+        std::mem::forget(backup);
+        assert!(super::recover(&workspace).is_err());
+        assert_eq!(fs::read_to_string(&outside).unwrap(), "edited");
     }
 
     #[test]

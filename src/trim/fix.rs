@@ -139,6 +139,13 @@ pub fn apply(
             .collect();
         return Ok(report);
     }
+    if let Some(outside) = manifests.iter().find(|path| !path.starts_with(&meta.root)) {
+        return Err(Error::Trim(format!(
+            "refusing to edit {}, it is outside the workspace root {}",
+            outside.display(),
+            meta.root.display()
+        )));
+    }
     if !options.allow_dirty {
         refuse_dirty(&meta.root, &manifests)?;
     }
