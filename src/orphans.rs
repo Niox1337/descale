@@ -289,6 +289,18 @@ mod tests {
             &base.join("targets/old"),
             &base.join("old-feature/src/lib.rs"),
         );
+        // A build script generated a file into the directory, which exists as long as it does.
+        let old = base.join("targets/old");
+        fs::write(
+            old.join("debug/libapp.d"),
+            format!(
+                "{}: {} {}\n",
+                old.join("debug/libapp.rlib").display(),
+                base.join("old-feature/src/lib.rs").display(),
+                old.join("debug/build/app-0123/out/shadow.rs").display()
+            ),
+        )
+        .unwrap();
         build_dir(
             &base.join("targets/foreign"),
             &base.join("other-project/src/lib.rs"),

@@ -288,6 +288,7 @@ pub fn source_hints(root: &Path) -> Vec<PathBuf> {
     collect_profile_roots(root, 0, &mut profiles);
     let mut hints = BTreeSet::new();
     let mut parsed = 0;
+    let inside = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
     for profile in profiles {
         let Ok(entries) = fs::read_dir(&profile) else {
             continue;
@@ -304,7 +305,13 @@ pub fn source_hints(root: &Path) -> Vec<PathBuf> {
                 return hints.into_iter().collect();
             }
             parsed += 1;
-            hints.extend(dep_info_sources(&file));
+            // Files that a build script generated into the build directory itself say nothing
+            // about where the sources are, and exist as long as the directory does.
+            hints.extend(
+                dep_info_sources(&file)
+                    .into_iter()
+                    .filter(|source| !source.starts_with(root) && !source.starts_with(&inside)),
+            );
             if hints.len() >= HINT_PATH_LIMIT {
                 return hints.into_iter().take(HINT_PATH_LIMIT).collect();
             }
