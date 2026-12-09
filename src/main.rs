@@ -62,6 +62,8 @@ fn run(cli: Cli) -> Result<Outcome, Error> {
                 deps,
                 max_duplicated: max_duplicated.unwrap_or(report::DEFAULT_LIMIT),
                 max_stale: max_stale.unwrap_or(report::DEFAULT_LIMIT),
+                strict: cli.strict,
+                limit_given: max_duplicated.is_some() || max_stale.is_some(),
             },
         ),
         Command::Deps {

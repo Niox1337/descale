@@ -7,6 +7,7 @@ use std::thread;
 
 use crate::analysis::{self, Measured};
 use crate::cargo_dirs::{self, BuildDirs};
+use crate::clone;
 use crate::context::{Context, Outcome};
 use crate::disk::Walker;
 use crate::error::Error;
@@ -32,6 +33,10 @@ pub struct Options {
     pub max_duplicated: u64,
     /// Bytes of build directories whose worktree git lists as missing above this are a finding.
     pub max_stale: u64,
+    /// The run fails on findings, which the text states.
+    pub strict: bool,
+    /// The command line set a limit, so the text states how the run measured against them.
+    pub limit_given: bool,
 }
 
 /// Audits the build directories of every worktree of the repository containing `dir` and prints the result.
@@ -167,12 +172,21 @@ pub fn run(ctx: &Context, options: &Options) -> Result<Outcome, Error> {
         notes: &notes,
         all: options.all,
         findings: &findings,
+        limits: render::Limits {
+            max_duplicated: options.max_duplicated,
+            max_stale: options.max_stale,
+        },
+        strict: options.strict,
+        cloning: measured
+            .first()
+            .and_then(|first| clone::shares_blocks(nearest_existing(&first.build_dir))),
+        show_limits: options.strict || options.limit_given,
     };
 
     let text = if ctx.json {
         render::report_json(&report)
     } else {
-        render::render(&report, true)
+        render::render(&report, true, crate::ui::terminal_width())
     };
     crate::ui::print(&text)?;
     Ok(if findings.is_empty() {
@@ -180,6 +194,13 @@ pub fn run(ctx: &Context, options: &Options) -> Result<Outcome, Error> {
     } else {
         Outcome::Findings
     })
+}
+
+/// `path` or its closest ancestor that exists.
+fn nearest_existing(path: &Path) -> &Path {
+    path.ancestors()
+        .find(|ancestor| ancestor.exists())
+        .unwrap_or(path)
 }
 
 /// The home directory of the current user, used to shorten printed paths.
@@ -291,7 +312,7 @@ fn resolve_all(worktrees: &[Worktree], subdir: &Path) -> Vec<Result<BuildDirs, S
 
 fn resolve_one(worktree: &Worktree, subdir: &Path) -> Result<BuildDirs, String> {
     if !worktree.path.is_dir() {
-        return Err("directory is missing".to_owned());
+        return Err(render::MISSING_DIRECTORY.to_owned());
     }
     let workspace = worktree.path.join(subdir);
     if !workspace.is_dir() {
