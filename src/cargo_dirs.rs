@@ -42,15 +42,35 @@ pub fn resolve(workspace: &Path) -> Result<BuildDirs, Error> {
     parse_metadata(&output.stdout)
 }
 
-/// The first error line Cargo printed, or its last line when none starts with `error`.
+/// The first error line Cargo printed, or its last line when none starts with `error`. A
+/// ` --> path:line:col` line that follows the error is appended, and a toolchain that is not
+/// installed gets the command that installs it.
 fn error_message(stderr: &[u8]) -> String {
     let stderr = String::from_utf8_lossy(stderr);
-    let lines = || stderr.lines().map(str::trim).filter(|line| !line.is_empty());
-    let message = lines()
-        .find(|line| line.starts_with("error"))
-        .or_else(|| lines().last())
+    let lines: Vec<&str> = stderr.lines().map(str::trim).filter(|line| !line.is_empty()).collect();
+    let position = lines.iter().position(|line| line.starts_with("error"));
+    let line = position
+        .map(|index| lines[index])
+        .or_else(|| lines.last().copied())
         .unwrap_or("cargo metadata failed");
-    message.strip_prefix("error: ").unwrap_or(message).to_owned()
+    let mut message = line.strip_prefix("error: ").unwrap_or(line).to_owned();
+    if let Some(location) = position.and_then(|index| {
+        lines[index + 1..]
+            .iter()
+            .take_while(|line| !line.starts_with("error"))
+            .find(|line| line.starts_with("-->"))
+    }) {
+        message.push(' ');
+        message.push_str(location);
+    }
+    if let Some(toolchain) = message
+        .strip_prefix("toolchain '")
+        .and_then(|rest| rest.split_once("' is not installed"))
+        .map(|(toolchain, _)| toolchain.to_owned())
+    {
+        message.push_str(&format!(", run `rustup toolchain install {toolchain}`"));
+    }
+    message
 }
 
 /// Packages of the resolved dependency graph of one workspace.
@@ -257,10 +277,13 @@ fn locked_offline(dir: &Path, args: &[&str]) -> Result<Vec<u8>, Error> {
     Err(Error::Cargo(message))
 }
 
-/// Asks Cargo for the resolved dependency graph of the workspace that contains `dir`,
-/// for every platform. See [`locked_offline`] for the flags.
-pub fn resolve_graph(dir: &Path) -> Result<Value, Error> {
-    let output = locked_offline(dir, &["metadata", "--format-version", "1"])?;
+/// Asks Cargo for the resolved dependency graph of the workspace that contains `dir`, with
+/// `extra` arguments such as `--filter-platform <triple>` or `--no-deps`. Without them every
+/// platform counts. See [`locked_offline`] for the flags.
+pub fn resolve_graph(dir: &Path, extra: &[&str]) -> Result<Value, Error> {
+    let mut args = vec!["metadata", "--format-version", "1"];
+    args.extend_from_slice(extra);
+    let output = locked_offline(dir, &args)?;
     serde_json::from_slice(&output).map_err(|err| Error::Cargo(format!("unreadable cargo metadata output: {err}")))
 }
 
@@ -296,9 +319,9 @@ pub fn host_triple(dir: &Path) -> Result<String, Error> {
         .ok_or_else(|| Error::Rustc("rustc -vV did not report a host target".to_owned()))
 }
 
-/// The output of `rustc --print cfg` for `triple` with the extra `--cfg` flags in `cfgs`,
-/// or `None` when rustc does not know the target.
-pub fn target_cfg(dir: &Path, triple: &str, cfgs: &[String]) -> Option<String> {
+/// The output of `rustc --print cfg` for `triple` with the extra `--cfg` flags in `cfgs`.
+/// Fails with the message of rustc, for example when it does not know the target.
+pub fn target_cfg(dir: &Path, triple: &str, cfgs: &[String]) -> Result<String, Error> {
     let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
     let mut command = Command::new(rustc);
     command
@@ -308,11 +331,14 @@ pub fn target_cfg(dir: &Path, triple: &str, cfgs: &[String]) -> Option<String> {
     for cfg in cfgs {
         command.args(["--cfg", cfg]);
     }
-    let output = command.output().ok()?;
-    output
-        .status
-        .success()
-        .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
+    let output = command.output().map_err(|source| Error::Io {
+        context: "failed to run rustc".to_owned(),
+        source,
+    })?;
+    if !output.status.success() {
+        return Err(Error::Rustc(error_message(&output.stderr)));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
 /// Names of the packages that live inside `workspace`, with `-` replaced by `_`.
@@ -413,7 +439,21 @@ pub fn build_dirs(value: &Value) -> Result<BuildDirs, Error> {
 mod tests {
     use std::path::PathBuf;
 
-    use super::{parse_lock_file, parse_metadata, parse_packages};
+    use super::{error_message, parse_lock_file, parse_metadata, parse_packages};
+
+    #[test]
+    fn error_messages_keep_the_location_and_name_the_missing_toolchain() {
+        let manifest = b"error: invalid type: integer `2021`, expected a string or workspace\n --> m/Cargo.toml:4:11\n  |\n4 | edition = 2021\n  |           ^^^^\nerror: failed to load manifest for workspace member\n";
+        assert_eq!(
+            error_message(manifest),
+            "invalid type: integer `2021`, expected a string or workspace --> m/Cargo.toml:4:11"
+        );
+        let toolchain = b"error: toolchain '1.42.0-aarch64-apple-darwin' is not installed\nhelp: run `rustup toolchain install` to install it\n";
+        assert_eq!(
+            error_message(toolchain),
+            "toolchain '1.42.0-aarch64-apple-darwin' is not installed, run `rustup toolchain install 1.42.0-aarch64-apple-darwin`"
+        );
+    }
 
     #[test]
     fn reads_separate_build_directory() {

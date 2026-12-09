@@ -36,29 +36,35 @@ pub fn format_bytes(bytes: u64) -> String {
     format!("{value:.1} {}", UNITS[unit])
 }
 
-/// Writes a table whose columns are each preceded by two spaces.
-pub fn table<const N: usize>(
+/// Writes a table whose columns are each preceded by two spaces. The header decides the
+/// number of columns. Missing cells are empty, extra cells are left out, and columns without
+/// an alignment are aligned left.
+pub fn table<R: AsRef<[String]>>(
     out: &mut String,
-    header: &[&str; N],
-    rows: &[[String; N]],
-    right_aligned: &[bool; N],
+    header: &[&str],
+    rows: &[R],
+    right_aligned: &[bool],
     styles: &Styles,
 ) {
-    let mut widths = header.map(|cell| cell.chars().count());
+    fn cell<R: AsRef<[String]>>(row: &R, index: usize) -> &str {
+        row.as_ref().get(index).map_or("", String::as_str)
+    }
+    let columns = header.len();
+    let mut widths: Vec<usize> = header.iter().map(|cell| cell.chars().count()).collect();
     for row in rows {
-        for (width, cell) in widths.iter_mut().zip(row) {
-            *width = (*width).max(cell.chars().count());
+        for (index, width) in widths.iter_mut().enumerate() {
+            *width = (*width).max(cell(row, index).chars().count());
         }
     }
-    let line = |cells: [&str; N]| -> String {
+    let line = |cells: &mut dyn Iterator<Item = &str>| -> String {
         let mut line = String::new();
-        for (index, cell) in cells.iter().enumerate() {
-            let padding = widths[index] - cell.chars().count();
+        for (index, cell) in cells.enumerate().take(columns) {
+            let padding = widths[index].saturating_sub(cell.chars().count());
             line.push_str("  ");
-            if right_aligned[index] {
+            if right_aligned.get(index).copied().unwrap_or(false) {
                 line.push_str(&" ".repeat(padding));
                 line.push_str(cell);
-            } else if index + 1 == N {
+            } else if index + 1 == columns {
                 line.push_str(cell);
             } else {
                 line.push_str(cell);
@@ -67,9 +73,9 @@ pub fn table<const N: usize>(
         }
         line
     };
-    let _ = writeln!(out, "{}", styles.paint(styles.dim, &line(header.map(|cell| cell))));
+    let _ = writeln!(out, "{}", styles.paint(styles.dim, &line(&mut header.iter().copied())));
     for row in rows {
-        let _ = writeln!(out, "{}", line(std::array::from_fn(|index| row[index].as_str())));
+        let _ = writeln!(out, "{}", line(&mut (0..columns).map(|index| cell(row, index))));
     }
 }
 
