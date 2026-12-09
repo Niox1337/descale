@@ -71,6 +71,27 @@ pub fn sample_repo(root: &Path) -> PathBuf {
 /// Creates a repository like `sample_repo` whose crate depends on a crate that lives next to
 /// the repository, outside of every worktree.
 pub fn repo_with_dependency(root: &Path) -> PathBuf {
+    write_dependency(root);
+    use_dependency(root, "dep = { path = \"../dep\" }")
+}
+
+/// Like `repo_with_dependency`, but the crate is a git dependency from a local repository.
+/// Cargo trusts such a dependency by its revision, so seeding clones it.
+pub fn repo_with_git_dependency(root: &Path) -> PathBuf {
+    let dependency = write_dependency(root);
+    git(&dependency, &["init", "-q", "-b", "main"]);
+    git(&dependency, &["add", "."]);
+    git(&dependency, &["commit", "-q", "-m", "initial"]);
+    let path = dependency.display().to_string().replace('\\', "/");
+    let url = if path.starts_with('/') {
+        format!("file://{path}")
+    } else {
+        format!("file:///{path}")
+    };
+    use_dependency(root, &format!("dep = {{ git = \"{url}\" }}"))
+}
+
+fn write_dependency(root: &Path) -> PathBuf {
     let dependency = root.join("dep");
     fs::create_dir_all(dependency.join("src")).unwrap();
     fs::write(
@@ -83,12 +104,15 @@ pub fn repo_with_dependency(root: &Path) -> PathBuf {
         "pub fn value() -> u32 { 7 }\n",
     )
     .unwrap();
+    dependency
+}
 
+fn use_dependency(root: &Path, declaration: &str) -> PathBuf {
     let repo = sample_repo(root);
     let manifest = fs::read_to_string(repo.join("Cargo.toml")).unwrap();
     fs::write(
         repo.join("Cargo.toml"),
-        format!("{manifest}\n[dependencies]\ndep = {{ path = \"../dep\" }}\n"),
+        format!("{manifest}\n[dependencies]\n{declaration}\n"),
     )
     .unwrap();
     fs::write(

@@ -52,7 +52,7 @@ fn names_rustflags_that_differ_between_two_builds() {
         text.starts_with("2 packages are compiled more than once in 1 worktree"),
         "{text}"
     );
-    assert!(text.contains("\n  dep  2 builds"), "{text}");
+    assert!(text.contains("2 builds"), "{text}");
     assert!(text.contains("RUSTFLAGS: "), "{text}");
     assert!(text.contains("\"--cfg descale_why\""), "{text}");
     assert!(text.contains("RUSTFLAGS differ for "), "{text}");

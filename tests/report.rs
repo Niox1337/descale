@@ -86,5 +86,8 @@ fn fails_outside_a_git_repository() {
         .unwrap();
     assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("git failed"), "stderr was: {stderr}");
+    assert!(
+        stderr.contains("audits the worktrees of a git repository"),
+        "stderr was: {stderr}"
+    );
 }

@@ -2,7 +2,9 @@ mod common;
 
 use std::process::Output;
 
-use common::{git, repo_with_dependency, repo_with_vendored_dependency, run};
+use common::{
+    git, repo_with_dependency, repo_with_git_dependency, repo_with_vendored_dependency, run,
+};
 
 fn descale(dir: &std::path::Path, args: &[&str]) -> Output {
     run(env!("CARGO_BIN_EXE_descale"), dir, args)
@@ -11,8 +13,8 @@ fn descale(dir: &std::path::Path, args: &[&str]) -> Output {
 #[test]
 fn seeded_worktree_only_compiles_the_workspace_crate() {
     let temp = tempfile::tempdir().unwrap();
-    let repo = repo_with_dependency(temp.path());
-    run("cargo", &repo, &["build", "-q", "--offline"]);
+    let repo = repo_with_git_dependency(temp.path());
+    run("cargo", &repo, &["build", "-q"]);
     let feature = temp.path().join("repo-feature");
     git(
         &repo,

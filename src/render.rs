@@ -769,11 +769,9 @@ mod tests {
 
         let text = render(&report, false);
 
-        assert!(
-            text.starts_with(
-                "38.2 GB in 2 worktrees, 15.0 GB duplicated (39%), 3.0 GB left behind\n"
-            )
-        );
+        assert!(text.starts_with(
+            "38.2 GB in 2 worktrees (1 skipped), 15.0 GB duplicated (39%), 3.0 GB left behind\n"
+        ));
         assert!(text.contains("descale worktree seed"));
         assert!(text.contains("Worktrees in ~"));
         assert!(text.contains("app-x"));
