@@ -33,6 +33,8 @@ pub struct Report<'a> {
     pub unreadable: u64,
     /// Replaced by `~` at the start of printed paths.
     pub home: Option<&'a Path>,
+    /// Dependency bloat of the workspace the command ran in, when it could be resolved.
+    pub bloat: Option<&'a crate::deps::Summary>,
 }
 
 /// Renders the report. With `color` the output contains ANSI escape sequences.
@@ -73,6 +75,7 @@ pub fn render(report: &Report<'_>, color: bool) -> String {
         let _ = writeln!(out);
         worktree_table(&mut out, report, &styles);
         crate_table(&mut out, analysis, &styles);
+        bloat_line(&mut out, report.bloat);
         if analysis.duplicated > 0 {
             let _ = writeln!(
                 out,
@@ -158,6 +161,16 @@ pub fn report_json(report: &Report<'_>) -> String {
         "stale_directories": stale,
         "skipped": skipped,
         "unreadable_entries": report.unreadable,
+        "dependency_bloat": report.bloat.map(|bloat| json!({
+            "crates_with_several_versions": bloat.crates_with_several_versions,
+            "duplicate_versions": bloat.duplicate_versions,
+            "heaviest_dependency": bloat.heaviest.as_ref().map(|heaviest| json!({
+                "name": heaviest.name,
+                "version": heaviest.version,
+                "transitive_crates": heaviest.transitive_crates,
+                "exclusive_crates": heaviest.exclusive_crates,
+            })),
+        })),
     });
     to_json_text(&document)
 }
@@ -312,6 +325,28 @@ fn usage_bar(bytes: u64, duplicated: u64, largest: u64, styles: &Styles) -> Stri
     )
 }
 
+fn bloat_line(out: &mut String, bloat: Option<&crate::deps::Summary>) {
+    let Some(bloat) = bloat else {
+        return;
+    };
+    if bloat.crates_with_several_versions == 0 {
+        return;
+    }
+    let count = bloat.crates_with_several_versions;
+    let mut line = format!(
+        "\n{count} crate{} compiled in several versions",
+        if count == 1 { " is" } else { "s are" }
+    );
+    if let Some(heaviest) = &bloat.heaviest {
+        let _ = write!(
+            line,
+            ", heaviest dependency {} ({} crates)",
+            heaviest.name, heaviest.transitive_crates
+        );
+    }
+    let _ = writeln!(out, "{line}. Run `descale deps` for details.");
+}
+
 fn crate_table(out: &mut String, analysis: &Analysis, styles: &Styles) {
     if analysis.crates.is_empty() {
         return;
@@ -412,6 +447,7 @@ mod tests {
             skipped: &skipped,
             unreadable: 0,
             home: Some(Path::new("/home/u")),
+            bloat: None,
         };
 
         let text = render(&report, false);

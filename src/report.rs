@@ -78,6 +78,7 @@ pub fn run(ctx: &Context) -> Result<Outcome, Error> {
     let orphans = orphans::find(&worktrees, &configured, &mut walker);
     let analysis = analysis::analyze(&measured);
     let home = home_directory();
+    let bloat = crate::deps::summarize(ctx).ok();
     let report = Report {
         measured: &measured,
         analysis: &analysis,
@@ -85,6 +86,7 @@ pub fn run(ctx: &Context) -> Result<Outcome, Error> {
         skipped: &skipped,
         unreadable: walker.unreadable(),
         home: home.as_deref(),
+        bloat: bloat.as_ref(),
     };
 
     let text = if ctx.json {

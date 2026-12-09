@@ -39,7 +39,6 @@ pub struct Options {
 }
 
 /// Dependency bloat in a few numbers, for other commands.
-#[allow(dead_code, reason = "read by `descale report` for its dependency summary")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Summary {
     /// Crate names that resolve to more than one version or source.
@@ -50,7 +49,6 @@ pub struct Summary {
     pub heaviest: Option<Heaviest>,
 }
 
-#[allow(dead_code, reason = "read by `descale report` for its dependency summary")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Heaviest {
     pub name: String,
@@ -103,13 +101,11 @@ pub fn run(ctx: &Context, options: &Options) -> Result<Outcome, Error> {
 /// Counts duplicate versions and finds the heaviest dependency for the host platform.
 /// The build directory is not read, so the heaviest dependency is the one with the most
 /// exclusive crates.
-#[allow(dead_code, reason = "read by `descale report` for its dependency summary")]
 pub fn summarize(ctx: &Context) -> Result<Summary, Error> {
     let (graph, _, _) = load(ctx, None)?;
     Ok(summary(&graph))
 }
 
-#[allow(dead_code, reason = "read by `descale report` for its dependency summary")]
 fn summary(graph: &Graph) -> Summary {
     let duplicates = graph.duplicates();
     let mut weights = graph.weights();
