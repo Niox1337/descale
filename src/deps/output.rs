@@ -689,6 +689,7 @@ pub(super) fn document(analysis: &Analysis) -> Value {
                 "id": package.id,
                 "proc_macro": package.proc_macro,
                 "build_script": package.build_script,
+                "dev_only": heavy.dev_only,
                 "bytes": heavy.bytes,
                 "compile_time_dependencies": heavy.dependencies,
             })
