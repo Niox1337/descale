@@ -39,6 +39,12 @@ pub enum Command {
         /// Rewrite Cargo.toml, verify the result and roll back on failure.
         #[arg(long)]
         fix: bool,
+        /// Edit manifests that have uncommitted changes.
+        #[arg(long, requires = "fix")]
+        allow_dirty: bool,
+        /// Also run the test suites when verifying a change, not only build them.
+        #[arg(long, requires = "fix")]
+        run_tests: bool,
     },
     /// Inspect and clean the target/ directory.
     Cache {
@@ -136,6 +142,14 @@ mod tests {
     fn trim_rejects_dry_run_with_fix() {
         let result = Cli::try_parse_from(["descale", "trim", "--dry-run", "--fix"]);
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn trim_fix_options_require_fix() {
+        assert!(Cli::try_parse_from(["descale", "trim", "--allow-dirty"]).is_err());
+        assert!(Cli::try_parse_from(["descale", "trim", "--run-tests"]).is_err());
+        let cli = Cli::try_parse_from(["descale", "trim", "--fix", "--allow-dirty", "--run-tests"]).unwrap();
+        assert!(matches!(cli.command, Command::Trim { fix: true, allow_dirty: true, run_tests: true, .. }));
     }
 
     #[test]

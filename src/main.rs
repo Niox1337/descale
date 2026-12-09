@@ -51,7 +51,9 @@ fn run(cli: Cli) -> Result<Outcome, Error> {
     match cli.command {
         Command::Report => report::run(&ctx),
         Command::Deps { top, target } => deps::run(&ctx, &deps::Options { top, target }),
-        Command::Trim { dry_run, fix } => trim::run(&ctx, dry_run, fix),
+        Command::Trim { dry_run: _, fix, allow_dirty, run_tests } => {
+            trim::run(&ctx, &trim::Options { fix, allow_dirty, run_tests })
+        }
         Command::Cache { command } => match command {
             CacheCommand::Why { package } => why::run(&ctx, package.as_deref()),
             CacheCommand::Sweep {
