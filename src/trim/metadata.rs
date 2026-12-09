@@ -8,6 +8,7 @@ use serde_json::Value;
 
 use super::backup::Backup;
 use super::features::{FeatureTable, expand};
+use super::platform::Host;
 use crate::error::Error;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -38,6 +39,8 @@ pub struct Decl {
     pub optional: bool,
     pub default_features: bool,
     pub features: Vec<String>,
+    /// The platform of a `[target.'...'.dependencies]` declaration.
+    pub target: Option<String>,
 }
 
 impl Decl {
@@ -64,6 +67,8 @@ pub struct NodeDep {
     /// The name the depending crate uses for the dependency, with `-` replaced by `_`.
     pub name: String,
     pub kinds: Vec<Kind>,
+    /// The platform of every kind, `None` when the edge applies everywhere.
+    pub targets: Vec<Option<String>>,
 }
 
 #[derive(Debug)]
@@ -123,7 +128,7 @@ pub fn first_error(stderr: &[u8]) -> Option<String> {
     Some(line.strip_prefix("error: ").unwrap_or(line).to_owned())
 }
 
-fn workspace_root(dir: &Path) -> Result<PathBuf, Error> {
+pub fn workspace_root(dir: &Path) -> Result<PathBuf, Error> {
     let output = cargo(dir)
         .args(["locate-project", "--workspace", "--message-format", "plain"])
         .output()
@@ -167,6 +172,7 @@ pub fn parse(json: &[u8]) -> Result<Metadata, Error> {
                     optional: dep.get("optional").and_then(Value::as_bool).unwrap_or(false),
                     default_features: dep.get("uses_default_features").and_then(Value::as_bool).unwrap_or(true),
                     features: dep.get("features").map(strings).unwrap_or_default(),
+                    target: dep.get("target").and_then(Value::as_str).map(str::to_owned),
                 }
             })
             .collect();
@@ -215,12 +221,21 @@ pub fn parse(json: &[u8]) -> Result<Metadata, Error> {
             .flatten()
             .filter_map(|dep| {
                 let target = *index.get(&text(dep, "pkg"))?;
-                let kinds = dep
-                    .get("dep_kinds")
-                    .and_then(Value::as_array)
-                    .map(|kinds| kinds.iter().map(|kind| Kind::parse(kind.get("kind").and_then(Value::as_str))).collect())
-                    .unwrap_or_else(|| vec![Kind::Normal]);
-                Some(NodeDep { pkg: target, name: text(dep, "name"), kinds })
+                let entries = dep.get("dep_kinds").and_then(Value::as_array).cloned().unwrap_or_default();
+                let (kinds, targets) = if entries.is_empty() {
+                    (vec![Kind::Normal], vec![None])
+                } else {
+                    entries
+                        .iter()
+                        .map(|kind| {
+                            (
+                                Kind::parse(kind.get("kind").and_then(Value::as_str)),
+                                kind.get("target").and_then(Value::as_str).map(str::to_owned),
+                            )
+                        })
+                        .unzip()
+                };
+                Some(NodeDep { pkg: target, name: text(dep, "name"), kinds, targets })
             })
             .collect();
         deps.insert(pkg, list);
@@ -267,10 +282,15 @@ pub struct Simulation {
 
 /// Replays feature resolution over the resolved graph with the declarations of workspace
 /// members replaced by `member_decls`. Edges can only disappear, never appear, so the result
-/// shows what a smaller feature request removes.
-// shortcut: features are unified across platforms and build kinds like resolver 1 does, upgrade
-// to per-target resolution if estimates prove too high for resolver 2 workspaces.
-pub fn simulate(meta: &Metadata, member_decls: &HashMap<usize, Vec<Decl>>) -> Simulation {
+/// shows what a smaller feature request removes. With `host`, edges and declarations for other
+/// platforms are left out.
+// shortcut: features are unified across build kinds like resolver 1 does, upgrade to separate
+// build and normal resolution if estimates prove too high for resolver 2 workspaces.
+pub fn simulate(meta: &Metadata, member_decls: &HashMap<usize, Vec<Decl>>, host: Option<&Host>) -> Simulation {
+    let on_host = |target: &Option<String>| match (target, host) {
+        (Some(platform), Some(host)) => host.matches(platform),
+        _ => true,
+    };
     let decls_of = |pkg: usize| -> &[Decl] {
         member_decls.get(&pkg).map_or(meta.packages[pkg].decls.as_slice(), Vec::as_slice)
     };
@@ -287,9 +307,12 @@ pub fn simulate(meta: &Metadata, member_decls: &HashMap<usize, Vec<Decl>>) -> Si
         let member = meta.members.contains(&pkg);
         let mut out = Vec::new();
         for dep in meta.deps.get(&pkg).into_iter().flatten() {
+            if !dep.targets.iter().any(on_host) {
+                continue;
+            }
             let mut on = false;
             let mut request = BTreeSet::new();
-            for decl in decls_of(pkg).iter().filter(|decl| matches(meta, decl, dep)) {
+            for decl in decls_of(pkg).iter().filter(|decl| matches(meta, decl, dep) && on_host(&decl.target)) {
                 if decl.kind == Kind::Dev && !member {
                     continue;
                 }
@@ -376,7 +399,7 @@ mod tests {
       "resolve": {"nodes": [
         {"id": "app", "features": [], "deps": [
           {"name": "big", "pkg": "big", "dep_kinds": [{"kind": null, "target": null}]},
-          {"name": "other", "pkg": "other", "dep_kinds": [{"kind": null, "target": null}]}]},
+          {"name": "other", "pkg": "other", "dep_kinds": [{"kind": null, "target": "cfg(windows)"}]}]},
         {"id": "big", "features": ["default", "extra", "fs", "full", "rt"], "deps": [
           {"name": "extra", "pkg": "extra", "dep_kinds": [{"kind": null, "target": null}]}]},
         {"id": "extra", "features": [], "deps": [{"name": "leaf", "pkg": "leaf", "dep_kinds": [{"kind": null, "target": null}]}]},
@@ -394,6 +417,7 @@ mod tests {
             optional: false,
             default_features: true,
             features: features.iter().map(|f| (*f).to_owned()).collect(),
+            target: None,
         }
     }
 
@@ -401,15 +425,19 @@ mod tests {
     fn replays_the_resolved_graph_and_drops_unreachable_crates() {
         let meta = parse(METADATA.as_bytes()).unwrap();
         let app = 0;
-        let baseline = simulate(&meta, &HashMap::new());
+        let baseline = simulate(&meta, &HashMap::new(), None);
         assert_eq!(baseline.active.len(), 5);
         assert!(baseline.features[&1].contains("fs"));
 
         let trimmed = HashMap::from([(app, vec![decl("big", &["rt"]), decl("other", &[])])]);
-        let after = simulate(&meta, &trimmed);
+        let after = simulate(&meta, &trimmed, None);
         let dropped: BTreeSet<String> = baseline.active.difference(&after.active).map(|&pkg| meta.label(pkg)).collect();
         assert_eq!(dropped, BTreeSet::from(["extra 1.0.0".to_owned(), "leaf 1.0.0".to_owned()]));
         let requesters: Vec<usize> = after.requests[&1].iter().map(|(from, _)| *from).collect();
         assert_eq!(requesters, [0, 4]);
+
+        let unix = crate::trim::platform::Host { triple: "aarch64-apple-darwin".into(), cfg: vec![("unix".into(), None)] };
+        let on_unix = simulate(&meta, &HashMap::new(), Some(&unix));
+        assert!(!on_unix.active.contains(&4), "the edge to `other` only exists on windows");
     }
 }

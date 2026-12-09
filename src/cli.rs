@@ -67,6 +67,10 @@ pub enum Command {
         /// Also run the test suites when verifying a change, not only build them.
         #[arg(long, requires = "fix")]
         run_tests: bool,
+        /// Also apply proposals of medium confidence, after the same verification. Without it
+        /// only high confidence proposals are applied.
+        #[arg(long, requires = "fix")]
+        apply_medium: bool,
     },
     /// Inspect and clean the target/ directory.
     Cache {
@@ -176,8 +180,12 @@ mod tests {
     fn trim_fix_options_require_fix() {
         assert!(Cli::try_parse_from(["descale", "trim", "--allow-dirty"]).is_err());
         assert!(Cli::try_parse_from(["descale", "trim", "--run-tests"]).is_err());
-        let cli = Cli::try_parse_from(["descale", "trim", "--fix", "--allow-dirty", "--run-tests"]).unwrap();
-        assert!(matches!(cli.command, Command::Trim { fix: true, allow_dirty: true, run_tests: true, .. }));
+        assert!(Cli::try_parse_from(["descale", "trim", "--apply-medium"]).is_err());
+        let cli = Cli::try_parse_from(["descale", "trim", "--fix", "--allow-dirty", "--run-tests", "--apply-medium"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Command::Trim { fix: true, allow_dirty: true, run_tests: true, apply_medium: true, .. }
+        ));
     }
 
     #[test]

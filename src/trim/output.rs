@@ -14,24 +14,44 @@ use crate::ui::{Styles, display_path};
 
 /// Number of dropped crates listed by name.
 const LISTED_CRATES: usize = 8;
+/// Number of proposals shown in full, the rest are summarized.
+const SHOWN_PROPOSALS: usize = 6;
+/// Longest list of features or names printed on one line.
+const LINE_LIMIT: usize = 160;
 
 fn plural(count: usize, one: &str, many: &str) -> String {
     format!("{count} {}", if count == 1 { one } else { many })
 }
 
+fn on_target(analysis: &Analysis) -> String {
+    analysis.target.as_ref().map_or_else(String::new, |target| format!(" on {target}"))
+}
+
 fn headline(analysis: &Analysis) -> String {
     let count = analysis.proposals.len();
-    let dependencies = plural(count, "dependency enables", "dependencies enable");
-    let dropped = analysis.dropped_total.len();
-    if dropped == 0 {
-        format!("{dependencies} features nothing seems to use, other crates still need what they pull in")
-    } else {
-        format!(
-            "{dependencies} features nothing seems to use, trimming {} would drop {}",
-            if count == 1 { "it" } else { "them" },
-            plural(dropped, "crate", "crates")
-        )
+    format!(
+        "{} features nothing seems to use, trimming {} would stop compiling {}{}",
+        plural(count, "dependency enables", "dependencies enable"),
+        if count == 1 { "it" } else { "them" },
+        plural(analysis.dropped_total.len(), "crate", "crates"),
+        on_target(analysis)
+    )
+}
+
+/// Joins `items` with commas, cut to about `LINE_LIMIT` characters with a count of the rest.
+fn capped(items: &[String]) -> String {
+    let mut text = String::new();
+    for (index, item) in items.iter().enumerate() {
+        if index > 0 && text.len() + item.len() > LINE_LIMIT {
+            let _ = write!(text, " and {} more", items.len() - index);
+            return text;
+        }
+        if index > 0 {
+            text.push_str(", ");
+        }
+        text.push_str(item);
     }
+    text
 }
 
 fn location(meta: &Metadata, analysis: &Analysis, proposal: &Proposal, home: Option<&Path>) -> String {
@@ -67,14 +87,17 @@ fn note(out: &mut String, styles: &Styles, text: &str) {
     let _ = writeln!(out, "  {}{} {text}", styles.paint(styles.warn, label), " ".repeat(LABEL - label.len()));
 }
 
-/// Removed features with presets left out, since presets have no effect of their own.
+/// Removed features with presets and switches of optional dependencies left out, since they
+/// have no effect of their own.
 fn removed_features(meta: &Metadata, proposal: &Proposal, removed: &std::collections::BTreeSet<String>) -> Vec<String> {
     let table = &meta.packages[proposal.pkg].features;
-    removed
-        .iter()
-        .filter(|feature| !features::is_pure_preset(table, &proposal.statuses, feature))
-        .cloned()
-        .collect()
+    let own: Vec<String> =
+        removed.iter().filter(|feature| !features::is_structural_switch(table, &proposal.statuses, feature)).cloned().collect();
+    if !own.is_empty() {
+        return own;
+    }
+    // Only switches of optional dependencies go, so name them.
+    removed.iter().filter(|feature| !features::is_pure_preset(table, &proposal.statuses, feature)).cloned().collect()
 }
 
 fn presets(meta: &Metadata, proposal: &Proposal) -> Vec<String> {
@@ -112,12 +135,12 @@ fn proposal_text(out: &mut String, meta: &Metadata, analysis: &Analysis, proposa
         .statuses
         .iter()
         .filter_map(|(feature, status)| match status {
-            Status::Used(items) => Some(format!("{feature} ({})", items.iter().take(3).cloned().collect::<Vec<_>>().join(", "))),
+            Status::Used(items) => Some(format!("{feature} ({})", items.iter().take(2).cloned().collect::<Vec<_>>().join(", "))),
             _ => None,
         })
         .collect();
     if !used.is_empty() {
-        field(out, "uses", &used.join(", "));
+        field(out, "uses", &capped(&used));
     }
     // Features turned on by a used feature need no explanation of their own.
     let table = &meta.packages[proposal.pkg].features;
@@ -131,35 +154,52 @@ fn proposal_text(out: &mut String, meta: &Metadata, analysis: &Analysis, proposa
         .iter()
         .filter(|(feature, _)| proposal.plan.kept.contains(*feature))
         .filter(|(feature, _)| !implied.contains(*feature) && *feature != "default")
-        .filter_map(|(feature, status)| match status {
-            Status::Unknown(reason) => Some(format!("{feature} ({reason})")),
-            _ => None,
-        })
+        .filter_map(|(feature, status)| status.kept_reason().map(|reason| format!("{feature} ({reason})")))
         .collect();
     if !unknown.is_empty() {
-        field(out, "keeps", &format!("{}, effect cannot be determined", unknown.join(", ")));
+        field(out, "keeps", &capped(&unknown));
     }
-    if proposal.dropped.is_empty() {
-        field(out, "drops", "no crate, other declarations still compile what these features pull in");
-    } else {
-        field(out, "drops", &format!("{}: {}", plural(proposal.dropped.len(), "crate", "crates"), crate_list(&proposal.dropped)));
-    }
+    field(out, "drops", &format!("{}: {}", plural(proposal.dropped.len(), "crate", "crates"), crate_list(&proposal.dropped)));
     field(out, "confidence", &format!("{}, {}", proposal.confidence.label(), confidence_reason(proposal)));
-    if let Some(platform) = &proposal.foreign_platform {
-        note(out, styles, &format!("only compiled for {platform}, which this machine does not build, so --fix leaves it alone"));
+    let forced = removed_features(meta, proposal, &proposal.forced);
+    if !forced.is_empty() {
+        note(
+            out,
+            styles,
+            &format!("also keeps {} because other declarations enable it in the same build", capped(&forced)),
+        );
     }
-    for (who, features) in &proposal.still_enabled {
-        note(out, styles, &format!("{who} still enables {}, so it stays compiled", features.join(", ")));
+    if proposal.foreign_platform.is_some() {
+        note(out, styles, "--fix leaves it alone because it cannot verify it here");
     }
 }
 
-fn confidence_reason(proposal: &Proposal) -> &'static str {
+fn confidence_reason(proposal: &Proposal) -> String {
     match proposal.confidence {
-        features::Confidence::High => "every removed feature only gates public items the code never names",
-        features::Confidence::Medium => {
-            "some removed features also change internal code or other crates, so a use may be invisible"
-        }
+        features::Confidence::High => "the removed features only gate public items the code never names".to_owned(),
+        features::Confidence::Medium => proposal.doubts.join(", and "),
     }
+}
+
+/// One line about smaller feature lists that compile the same crates.
+fn minor(out: &mut String, meta: &Metadata, analysis: &Analysis) {
+    if analysis.minor.is_empty() {
+        return;
+    }
+    let items: Vec<String> = analysis
+        .minor
+        .iter()
+        .map(|proposal| {
+            let removed = removed_features(meta, proposal, &proposal.plan.removed);
+            format!("{} ({})", analysis.sites[proposal.site].key, removed.join(", "))
+        })
+        .collect();
+    let _ = writeln!(
+        out,
+        "\nLow priority, no crate dropped{}: {}. These compile the same crates, so --fix leaves them alone.",
+        on_target(analysis),
+        capped(&items)
+    );
 }
 
 /// Renders the proposals of a dry run.
@@ -167,24 +207,34 @@ pub fn text(meta: &Metadata, analysis: &Analysis, home: Option<&Path>, color: bo
     let styles = Styles::new(color);
     let mut out = String::new();
     if analysis.proposals.is_empty() {
-        let _ = writeln!(out, "{}", styles.paint(styles.headline, "No dependency enables features that look unused"));
+        let headline = format!("No unused feature pulls in a crate{}", on_target(analysis));
+        let _ = writeln!(out, "{}", styles.paint(styles.headline, &headline));
         let _ = writeln!(
             out,
             "  Checked {} with presets or default features",
             plural(analysis.checked, "declaration", "declarations")
         );
+        minor(&mut out, meta, analysis);
         skipped(&mut out, analysis);
         return out;
     }
     let _ = writeln!(out, "{}", styles.paint(styles.headline, &headline(analysis)));
-    for proposal in &analysis.proposals {
+    for proposal in analysis.proposals.iter().take(SHOWN_PROPOSALS) {
         out.push('\n');
         proposal_text(&mut out, meta, analysis, proposal, home, &styles);
     }
+    if analysis.proposals.len() > SHOWN_PROPOSALS {
+        let rest: Vec<String> = analysis.proposals[SHOWN_PROPOSALS..]
+            .iter()
+            .map(|proposal| format!("{} ({})", analysis.sites[proposal.site].key, plural(proposal.dropped.len(), "crate", "crates")))
+            .collect();
+        let _ = writeln!(out, "\n{} more, with --json for details: {}", rest.len(), capped(&rest));
+    }
+    minor(&mut out, meta, analysis);
     skipped(&mut out, analysis);
     let _ = writeln!(
         out,
-        "\nApply with descale trim --fix, which verifies every change with cargo check and a test build and rolls back what breaks."
+        "\nApply with descale trim --fix, which applies high confidence proposals, verifies every change with cargo check and a test build of the workspace and of each affected member, and rolls back what breaks. Add --apply-medium to include medium confidence proposals."
     );
     out
 }
@@ -201,6 +251,7 @@ pub fn fix_text(meta: &Metadata, analysis: &Analysis, report: &Report, home: Opt
     let mut out = String::new();
     if report.outcomes.is_empty() {
         let _ = writeln!(out, "{}", styles.paint(styles.headline, "Nothing to trim, no manifest was changed"));
+        minor(&mut out, meta, analysis);
         return out;
     }
     let applied = report
@@ -208,13 +259,32 @@ pub fn fix_text(meta: &Metadata, analysis: &Analysis, report: &Report, home: Opt
         .iter()
         .filter(|outcome| matches!(outcome.status, fix::Status::Applied | fix::Status::Partial))
         .count();
-    let headline = format!(
-        "Trimmed {} of {}",
-        applied,
-        plural(report.outcomes.len(), "dependency", "dependencies")
-    );
+    let attempted = report.outcomes.iter().filter(|outcome| !matches!(outcome.status, fix::Status::Held | fix::Status::Skipped)).count();
+    let headline = format!("Trimmed {} of {}", applied, plural(attempted, "dependency", "dependencies"));
     let _ = writeln!(out, "{}", styles.paint(styles.headline, &headline));
-    for outcome in &report.outcomes {
+    if let Some(targets) = &report.targets {
+        let _ = writeln!(out, "  Verified {targets}");
+    }
+    if report.lock_refreshed {
+        let _ = writeln!(out, "  Cargo.lock was out of date, cargo updated it while checking the unchanged workspace");
+    }
+    let names = |status: fix::Status| -> Vec<String> {
+        report
+            .outcomes
+            .iter()
+            .filter(|outcome| outcome.status == status)
+            .map(|outcome| analysis.sites[analysis.proposals[outcome.proposal].site].key.clone())
+            .collect()
+    };
+    let held = names(fix::Status::Held);
+    if !held.is_empty() {
+        let _ = writeln!(out, "  Not applied, medium confidence: {}. Pass --apply-medium to apply them after the same verification", capped(&held));
+    }
+    let skipped = names(fix::Status::Skipped);
+    if !skipped.is_empty() {
+        let _ = writeln!(out, "  Not applied, only compiled for platforms this machine does not build: {}", capped(&skipped));
+    }
+    for outcome in report.outcomes.iter().filter(|outcome| !matches!(outcome.status, fix::Status::Held | fix::Status::Skipped)) {
         let proposal = &analysis.proposals[outcome.proposal];
         let package = &meta.packages[proposal.pkg];
         out.push('\n');
@@ -235,10 +305,11 @@ pub fn fix_text(meta: &Metadata, analysis: &Analysis, report: &Report, home: Opt
         let restored = removed_features(meta, proposal, &outcome.restored);
         if !restored.is_empty() {
             let pronoun = if restored.len() == 1 { "it" } else { "them" };
-            note(&mut out, &styles, &format!("kept {} because the build broke without {pronoun}", restored.join(", ")));
+            let what = outcome.failure.as_ref().map_or("the build broke", |failure| failure.what.as_str());
+            note(&mut out, &styles, &format!("kept {} because {what} without {pronoun}", restored.join(", ")));
         }
-        if let Some(error) = &outcome.error {
-            field(&mut out, "error", error);
+        if let Some(failure) = &outcome.failure {
+            field(&mut out, "error", &failure.to_string());
         }
     }
     if !report.changes.is_empty() {
@@ -272,6 +343,7 @@ pub fn fix_text(meta: &Metadata, analysis: &Analysis, report: &Report, home: Opt
     } else {
         let _ = writeln!(out, "\nNo file was changed.");
     }
+    minor(&mut out, meta, analysis);
     out
 }
 
@@ -312,8 +384,9 @@ fn proposal_json(meta: &Metadata, analysis: &Analysis, proposal: &Proposal) -> V
         "replaced_presets": presets(meta, proposal),
         "features": statuses,
         "dropped_crates": proposal.dropped,
-        "still_enabled_by": proposal.still_enabled.iter().map(|(who, features)| json!({ "by": who, "features": features })).collect::<Vec<_>>(),
+        "kept_because_enabled_elsewhere": proposal.forced,
         "confidence": proposal.confidence.label(),
+        "doubts": proposal.doubts,
         "foreign_platform": proposal.foreign_platform,
     })
 }
@@ -325,7 +398,9 @@ pub fn json(meta: &Metadata, analysis: &Analysis, report: Option<&Report>) -> St
         "schema": 1,
         "workspace_root": meta.root.display().to_string(),
         "checked_declarations": analysis.checked,
+        "target": analysis.target,
         "proposals": analysis.proposals.iter().map(|proposal| proposal_json(meta, analysis, proposal)).collect::<Vec<_>>(),
+        "no_crate_dropped": analysis.minor.iter().map(|proposal| proposal_json(meta, analysis, proposal)).collect::<Vec<_>>(),
         "dropped_crates": analysis.dropped_total,
         "skipped": analysis.skipped.iter().map(|(name, reason)| json!({ "package": name, "reason": reason })).collect::<Vec<_>>(),
     });
@@ -344,7 +419,7 @@ pub fn json(meta: &Metadata, analysis: &Analysis, report: Option<&Report>) -> St
                     "removed_features": removed_features(meta, proposal, &outcome.removed),
                     "kept_after_failure": removed_features(meta, proposal, &outcome.restored),
                     "verification_runs": outcome.checks,
-                    "error": outcome.error,
+                    "error": outcome.failure.as_ref().map(ToString::to_string),
                 })
             })
             .collect();
@@ -353,7 +428,12 @@ pub fn json(meta: &Metadata, analysis: &Analysis, report: Option<&Report>) -> St
             .iter()
             .map(|change| json!({ "path": change.path.display().to_string(), "insertions": change.insertions, "deletions": change.deletions }))
             .collect();
-        document["fix"] = json!({ "outcomes": outcomes, "changed_files": changes });
+        document["fix"] = json!({
+            "outcomes": outcomes,
+            "changed_files": changes,
+            "verified_targets": report.targets,
+            "lock_refreshed": report.lock_refreshed,
+        });
     }
     to_json_text(&document)
 }

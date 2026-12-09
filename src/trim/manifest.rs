@@ -149,6 +149,11 @@ pub fn edit(text: &str, site: &Site, request: &Request) -> Result<String, String
         .ok_or_else(|| format!("{} has no dependency {}", site.manifest.display(), site.key))?;
     let original_default = site.default_features.unwrap_or(true);
     let turn_off_default = original_default && !request.default_features && !site.inherits;
+    // The space before the closing brace of an inline table belongs to its last value.
+    let closing = item.as_inline_table().and_then(|table| {
+        let (key, value) = table.iter().last()?;
+        Some((key.to_owned(), value.decor().suffix().and_then(|raw| raw.as_str()).unwrap_or("").to_owned()))
+    });
 
     if item.as_table_like().is_none() {
         // A plain version string becomes an inline table.
@@ -172,21 +177,7 @@ pub fn edit(text: &str, site: &Site, request: &Request) -> Result<String, String
         .ok_or_else(|| format!("unsupported declaration of {} in {}", site.key, site.manifest.display()))?;
 
     if request.features.is_empty() {
-        let keys: Vec<String> = entry.iter().map(|(key, _)| key.to_owned()).collect();
-        let removed = entry.remove("features");
-        // The space before the closing brace of an inline table belongs to its last value.
-        if keys.last().is_some_and(|key| key == "features") {
-            let suffix = removed
-                .as_ref()
-                .and_then(Item::as_value)
-                .and_then(|value| value.decor().suffix())
-                .and_then(|raw| raw.as_str())
-                .map(str::to_owned);
-            let last = keys.iter().rev().find(|key| *key != "features");
-            if let (Some(suffix), Some(Item::Value(value))) = (suffix, last.and_then(|key| entry.get_mut(key))) {
-                value.decor_mut().set_suffix(suffix);
-            }
-        }
+        entry.remove("features");
     } else if let Some(array) = entry.get_mut("features").and_then(Item::as_array_mut) {
         rewrite_array(array, &request.features);
     } else {
@@ -216,6 +207,17 @@ pub fn edit(text: &str, site: &Site, request: &Request) -> Result<String, String
             }
         }
     }
+    if let (Some((key, suffix)), Some(table)) = (closing, item.as_inline_table_mut()) {
+        let last = table.iter().last().map(|(last, _)| last.to_owned());
+        if last.as_deref() != Some(key.as_str()) {
+            if let Some(value) = table.get_mut(&key) {
+                value.decor_mut().set_suffix("");
+            }
+            if let Some(value) = last.and_then(|last| table.get_mut(&last)) {
+                value.decor_mut().set_suffix(suffix);
+            }
+        }
+    }
     Ok(document.to_string())
 }
 
@@ -234,51 +236,83 @@ fn place_after_version(table: &mut InlineTable) {
 }
 
 /// Replaces the strings in `array` by `wanted`, keeping the position and formatting of the
-/// entries that stay. New entries take the place and layout of the first removed entry.
+/// entries that stay. New entries take the place and layout of the first removed entry. In an
+/// array over several lines, a comment after an entry belongs to that entry and leaves with it.
 fn rewrite_array(array: &mut Array, wanted: &[String]) {
+    let prefix_of = |array: &Array, index: usize| -> String {
+        array.get(index).and_then(|value| value.decor().prefix()).and_then(|raw| raw.as_str()).unwrap_or("").to_owned()
+    };
     let old: Vec<Option<String>> = array.iter().map(|value| value.as_str().map(str::to_owned)).collect();
-    let first_prefix = array.get(0).and_then(|value| value.decor().prefix()).and_then(|raw| raw.as_str()).map(str::to_owned);
-    let multiline = array
-        .iter()
-        .any(|value| value.decor().prefix().and_then(|raw| raw.as_str()).is_some_and(|prefix| prefix.contains('\n')));
+    let first_prefix = prefix_of(array, 0);
+    let multiline = (0..old.len()).any(|index| prefix_of(array, index).contains('\n'));
     let removed: Vec<usize> = old
         .iter()
         .enumerate()
         .filter(|(_, value)| value.as_ref().is_some_and(|value| !wanted.contains(value)))
         .map(|(index, _)| index)
         .collect();
+    // The layout of an entry is its prefix from the last line break on, without comments.
+    let layout = |prefix: &str| prefix.rfind('\n').map(|at| prefix[at..].to_owned());
     let template = removed
         .first()
         .copied()
         .or_else(|| old.len().checked_sub(1))
-        .and_then(|index| array.get(index))
-        .and_then(|value| value.decor().prefix())
-        .and_then(|raw| raw.as_str())
-        .map(str::to_owned);
+        .and_then(|index| layout(&prefix_of(array, index)))
+        .unwrap_or_else(|| "\n    ".to_owned());
     let insert_at = removed.first().copied().unwrap_or(old.len() - removed.len());
     for &index in removed.iter().rev() {
+        if multiline {
+            // Text before the first line break of a prefix is the comment of the entry before it.
+            let own = prefix_of(array, index);
+            let previous_comment = own.split('\n').next().unwrap_or("").to_owned();
+            let rest = |text: &str| text.find('\n').map_or_else(String::new, |at| text[at..].to_owned());
+            if index + 1 < array.len() {
+                let next = prefix_of(array, index + 1);
+                if let Some(value) = array.get_mut(index + 1) {
+                    value.decor_mut().set_prefix(format!("{previous_comment}{}", rest(&next)));
+                }
+            } else {
+                let trailing = array.trailing().as_str().unwrap_or("").to_owned();
+                array.set_trailing(format!("{previous_comment}{}", rest(&trailing)));
+            }
+        }
         array.remove(index);
     }
-    let separator = if multiline { template.clone().unwrap_or_else(|| "\n    ".to_owned()) } else { " ".to_owned() };
     let added: Vec<&String> = wanted.iter().filter(|feature| !old.iter().any(|value| value.as_ref() == Some(*feature))).collect();
     for (offset, feature) in added.iter().enumerate() {
         let mut value = Value::from(feature.as_str());
-        let prefix = if offset == 0 && !removed.is_empty() {
-            template.clone().unwrap_or_default()
+        let prefix = if multiline {
+            // The comment of the entry before the insertion point stays right after that entry.
+            let at = insert_at + offset;
+            let carrier = if at < array.len() { prefix_of(array, at) } else { array.trailing().as_str().unwrap_or("").to_owned() };
+            let comment = carrier.split('\n').next().unwrap_or("").to_owned();
+            if !comment.is_empty() && carrier.contains('\n') {
+                let rest = carrier[comment.len()..].to_owned();
+                match array.get_mut(at) {
+                    Some(next) => {
+                        next.decor_mut().set_prefix(rest);
+                    }
+                    None => array.set_trailing(rest),
+                }
+            }
+            format!("{}{template}", if carrier.contains('\n') { comment } else { String::new() })
         } else if array.is_empty() && offset == 0 {
             String::new()
         } else {
-            separator.clone()
+            " ".to_owned()
         };
         value.decor_mut().set_prefix(prefix);
         value.decor_mut().set_suffix("");
         array.insert_formatted(insert_at + offset, value);
     }
-    if let (Some(prefix), Some(first)) = (first_prefix, array.get_mut(0)) {
-        first.decor_mut().set_prefix(prefix);
+    if !multiline {
+        if let Some(first) = array.get_mut(0) {
+            first.decor_mut().set_prefix(first_prefix);
+        }
     }
     if array.is_empty() {
         array.set_trailing_comma(false);
+        array.set_trailing("");
     }
 }
 
@@ -293,6 +327,8 @@ pub fn changed_lines(before: &str, after: &str) -> (usize, Vec<String>, Vec<Stri
         .zip(new[prefix..].iter().rev())
         .take_while(|(a, b)| a == b)
         .count();
+    // A pure insertion or deletion shows the line before it, so both sides have context.
+    let prefix = if prefix > 0 && (old.len() - suffix == prefix || new.len() - suffix == prefix) { prefix - 1 } else { prefix };
     let take = |lines: &[&str]| lines.iter().map(|line| (*line).to_owned()).collect();
     (prefix + 1, take(&old[prefix..old.len() - suffix]), take(&new[prefix..new.len() - suffix]))
 }
@@ -393,6 +429,41 @@ shared = { version = "2", features = ["all"] }
         assert_eq!(before, ["    \"unicode\",", "    \"perf\",", "]"]);
         assert_eq!(after, ["    \"unicode-perl\",", "]", "default-features = false"]);
         assert!(text.contains("\"std\",  # always"));
+    }
+
+    #[test]
+    fn keeps_the_closing_space_and_comments_with_their_entries() {
+        let manifest = r#"[dependencies]
+console = { version = "0.16" }
+tokio = { version = "1", features = [
+    "full", # everything
+] } # trailing comment
+mixed = { version = "1", features = [
+    "a", # keep me
+    "full", # everything
+    "b",
+] }
+
+[dependencies.futures]
+version = "0.3"
+"#;
+        let find = |key: &str| sites(Path::new("Cargo.toml"), manifest).unwrap().into_iter().find(|site| site.key == key).unwrap();
+
+        let text = edit(manifest, &find("console"), &request(&[], false)).unwrap();
+        assert_eq!(changed_lines(manifest, &text).2, [r#"console = { version = "0.16", default-features = false }"#]);
+
+        let text = edit(manifest, &find("tokio"), &request(&["sync"], true)).unwrap();
+        assert!(text.contains("features = [\n    \"sync\",\n] } # trailing comment\n"), "{text}");
+        assert!(text.contains("tokio = { version = \"1\", features = [\n    \"sync\",\n] }"), "{text}");
+
+        let text = edit(manifest, &find("mixed"), &request(&["a", "c", "b"], true)).unwrap();
+        assert!(text.contains("    \"a\", # keep me\n    \"c\",\n    \"b\",\n] }"), "{text}");
+
+        let text = edit(manifest, &find("futures"), &request(&["std"], false)).unwrap();
+        let (line, before, after) = changed_lines(manifest, &text);
+        assert_eq!(line, 13);
+        assert_eq!(before, [r#"version = "0.3""#]);
+        assert_eq!(after, [r#"version = "0.3""#, r#"features = ["std"]"#, "default-features = false"]);
     }
 
     #[test]

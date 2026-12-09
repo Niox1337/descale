@@ -1,11 +1,11 @@
-//! Evaluation of `[target.'...'.dependencies]` platforms against the host.
+//! Evaluation of `[target.'...'.dependencies]` platforms against the target cargo builds for.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use super::lexer::{Token, Tokens, tokenize};
 
-/// The target this machine compiles for by default.
+/// The target cargo compiles for by default: `build.target` when configured, the host otherwise.
 #[derive(Debug, Clone, Default)]
 pub struct Host {
     pub triple: String,
@@ -14,8 +14,9 @@ pub struct Host {
 }
 
 impl Host {
-    /// Asks `rustc` in `dir`, which honors toolchain overrides, for the host target.
+    /// Asks `rustc` in `dir`, which honors toolchain overrides, for the default target.
     pub fn detect(dir: &Path) -> Option<Host> {
+        let configured = configured_target(dir);
         let rustc = |args: &[&str]| -> Option<String> {
             let output = Command::new("rustc")
                 .current_dir(dir)
@@ -25,6 +26,14 @@ impl Host {
                 .ok()?;
             output.status.success().then(|| String::from_utf8_lossy(&output.stdout).into_owned())
         };
+        if let Some(target) = configured {
+            let cfg = rustc(&["--print", "cfg", "--target", &target])?;
+            let triple = Path::new(&target)
+                .file_stem()
+                .filter(|_| target.ends_with(".json"))
+                .map_or_else(|| target.clone(), |stem| stem.to_string_lossy().into_owned());
+            return Some(Host { triple, cfg: parse_cfg(&cfg) });
+        }
         let version = rustc(&["-vV"])?;
         let triple = version.lines().find_map(|line| line.strip_prefix("host: "))?.trim().to_owned();
         let cfg = rustc(&["--print", "cfg"])?;
@@ -76,6 +85,42 @@ impl Host {
     }
 }
 
+/// The `build.target` that cargo uses in `dir`, from `CARGO_BUILD_TARGET` or the nearest cargo
+/// configuration file that sets it. A list of targets yields its first entry.
+pub fn configured_target(dir: &Path) -> Option<String> {
+    if let Some(target) = std::env::var("CARGO_BUILD_TARGET").ok().filter(|target| !target.is_empty()) {
+        return Some(target);
+    }
+    let mut files: Vec<PathBuf> = Vec::new();
+    for ancestor in dir.ancestors() {
+        files.push(ancestor.join(".cargo/config.toml"));
+        files.push(ancestor.join(".cargo/config"));
+    }
+    let cargo_home = std::env::var_os("CARGO_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".cargo")));
+    if let Some(home) = cargo_home {
+        files.push(home.join("config.toml"));
+        files.push(home.join("config"));
+    }
+    for file in files {
+        let Ok(text) = std::fs::read_to_string(&file) else { continue };
+        let Ok(document) = text.parse::<toml_edit::DocumentMut>() else { continue };
+        let Some(target) = document.get("build").and_then(|build| build.get("target")) else { continue };
+        let value = target.as_str().map(str::to_owned).or_else(|| {
+            target.as_array().and_then(|array| array.iter().find_map(|value| value.as_str().map(str::to_owned)))
+        });
+        let Some(value) = value else { continue };
+        // A relative path to a target specification is relative to the directory holding `.cargo`.
+        if value.ends_with(".json") {
+            let base = file.parent().and_then(Path::parent).unwrap_or(dir);
+            return Some(base.join(&value).display().to_string());
+        }
+        return Some(value);
+    }
+    None
+}
+
 fn parse_cfg(text: &str) -> Vec<(String, Option<String>)> {
     text.lines()
         .map(str::trim)
@@ -89,7 +134,20 @@ fn parse_cfg(text: &str) -> Vec<(String, Option<String>)> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Host, parse_cfg};
+    use super::{Host, configured_target, parse_cfg};
+
+    #[test]
+    fn reads_the_build_target_from_the_nearest_cargo_config() {
+        if std::env::var_os("CARGO_BUILD_TARGET").is_some() {
+            return;
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let nested = temp.path().join("crates/app");
+        std::fs::create_dir_all(&nested).unwrap();
+        std::fs::create_dir_all(temp.path().join(".cargo")).unwrap();
+        std::fs::write(temp.path().join(".cargo/config.toml"), "[build]\ntarget = [\"wasm32-unknown-unknown\", \"x86_64-unknown-linux-gnu\"]\n").unwrap();
+        assert_eq!(configured_target(&nested).as_deref(), Some("wasm32-unknown-unknown"));
+    }
 
     #[test]
     fn evaluates_cfg_expressions_and_triples() {

@@ -67,6 +67,11 @@ pub fn is_pure_preset(table: &FeatureTable, statuses: &BTreeMap<String, Status>,
     (is_preset(table, name) || name == "default") && matches!(statuses.get(name), Some(Status::Structural) | None)
 }
 
+/// A pure preset, or a feature that only turns on an optional dependency of the same name.
+pub fn is_structural_switch(table: &FeatureTable, statuses: &BTreeMap<String, Status>, name: &str) -> bool {
+    is_pure_preset(table, statuses, name) || is_implicit(table, name) && matches!(statuses.get(name), Some(Status::Structural) | None)
+}
+
 /// A feature that turns on at least one other real feature of the same package, such as `full`.
 pub fn is_umbrella(table: &FeatureTable, name: &str) -> bool {
     table.get(name).is_some_and(|entries| {
@@ -87,7 +92,7 @@ pub enum Status {
     /// Items gated by the feature appear in the workspace code.
     Used(Vec<String>),
     /// The feature gates public items and none of them appears in the workspace code.
-    /// `clean` is false when it also changes code without a public name.
+    /// `clean` is false when it also changes code without a public name, which keeps it.
     Unused { clean: bool },
     /// The feature does something the scan cannot attribute to a name.
     Unknown(&'static str),
@@ -96,8 +101,19 @@ pub enum Status {
 }
 
 impl Status {
+    /// Whether the feature has to stay. Only features without any effect beyond unused public
+    /// items, and features that only switch on others, can go.
     pub fn keeps(&self) -> bool {
-        matches!(self, Status::Used(_) | Status::Unknown(_))
+        matches!(self, Status::Used(_) | Status::Unknown(_) | Status::Unused { clean: false })
+    }
+
+    /// Why a kept feature stays although no use of it was found.
+    pub fn kept_reason(&self) -> Option<&'static str> {
+        match self {
+            Status::Unknown(reason) => Some(reason),
+            Status::Unused { clean: false } => Some("it also changes internal code"),
+            _ => None,
+        }
     }
 }
 
@@ -108,7 +124,15 @@ pub struct Reference<'a> {
     pub usage: &'a Usage,
     /// Match item names anywhere, used when the crate is re-exported to other packages.
     pub anywhere: bool,
+    /// Names the expansions of the crate's macros that the code invokes reach.
+    pub via_macros: &'a BTreeSet<String>,
+    /// Dependencies of the crate that only exist on some platforms, by the name the crate uses.
+    pub platform_deps: &'a BTreeSet<String>,
 }
+
+/// Reasons a feature is kept although no code names what it gates.
+pub const PLATFORM: &str = "its effect depends on the platform";
+pub const SWITCH: &str = "turning it off switches to other code";
 
 /// Classifies `feature` from what the source and the workspace code show.
 pub fn classify(table: &FeatureTable, feature: &str, evidence: Option<&Evidence>, reference: &Reference<'_>) -> Status {
@@ -118,25 +142,36 @@ pub fn classify(table: &FeatureTable, feature: &str, evidence: Option<&Evidence>
     let evidence = evidence.unwrap_or(&empty);
     if !evidence.items.is_empty() {
         let inside = reference.usage.inside(reference.crate_name);
-        let used: Vec<String> = evidence
-            .items
-            .iter()
-            .filter(|(name, kind)| {
-                reference.anywhere && reference.usage.idents.contains(name)
-                    || inside.contains(name.as_str())
-                    || match kind {
-                        ItemKind::Path => false,
-                        ItemKind::Assoc => reference.usage.members.contains(name),
-                        ItemKind::Macro => reference.usage.macros.contains(name),
-                    }
-            })
-            .map(|(name, _)| name.clone())
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect();
+        // Names written with the crate path come first, they are the strongest evidence.
+        let mut qualified = BTreeSet::new();
+        let mut other = BTreeSet::new();
+        for (name, kind) in &evidence.items {
+            if inside.contains(name.as_str()) {
+                qualified.insert(name.clone());
+            } else if reference.via_macros.contains(name)
+                || reference.anywhere && reference.usage.idents.contains(name)
+                || match kind {
+                    ItemKind::Path => false,
+                    ItemKind::Assoc => reference.usage.members.contains(name),
+                    ItemKind::Macro => reference.usage.macros.contains(name),
+                }
+            {
+                other.insert(name.clone());
+            }
+        }
+        let mut used: Vec<String> = qualified.iter().cloned().collect();
+        used.extend(other.difference(&qualified).cloned());
         if !used.is_empty() {
             return Status::Used(used);
         }
+    }
+    let platform = entries.iter().any(|entry| {
+        let name = entry.strip_prefix("dep:").unwrap_or(entry);
+        let name = name.split('/').next().unwrap_or(name).trim_end_matches('?');
+        reference.platform_deps.contains(name)
+    });
+    if platform {
+        return Status::Unknown(PLATFORM);
     }
     if evidence.opaque_impls > 0 {
         return Status::Unknown("it gates trait implementations");
@@ -309,14 +344,30 @@ fn cover(table: &FeatureTable, provided: &BTreeSet<String>, features: &[String])
     covered
 }
 
-/// Confidence of a plan: high when every removed feature gates public items nothing uses and
-/// changes nothing else.
-pub fn confidence(table: &FeatureTable, removed: &BTreeSet<String>, statuses: &BTreeMap<String, Status>) -> Confidence {
-    let clean = removed.iter().all(|feature| match statuses.get(feature) {
-        Some(Status::Unused { clean }) => *clean,
-        Some(Status::Structural) => is_preset(table, feature),
-        _ => false,
-    });
+/// Marks the features of `cfg(not(..))` sets as switches when no feature of the set has to stay,
+/// since turning them all off brings in other code.
+pub fn mark_switches(statuses: &mut BTreeMap<String, Status>, groups: &BTreeSet<BTreeSet<String>>) {
+    let kept: BTreeSet<String> =
+        statuses.iter().filter(|(_, status)| status.keeps()).map(|(feature, _)| feature.clone()).collect();
+    for group in groups {
+        if group.iter().any(|feature| kept.contains(feature)) {
+            continue;
+        }
+        for feature in group {
+            if let Some(status) = statuses.get_mut(feature) {
+                *status = Status::Unknown(SWITCH);
+            }
+        }
+    }
+}
+
+/// Confidence of a plan from the statuses alone: high when every removed feature only gates
+/// public items nothing names, or only turns on other removed features and optional
+/// dependencies. The caller lowers it for weaker evidence.
+pub fn confidence(removed: &BTreeSet<String>, statuses: &BTreeMap<String, Status>) -> Confidence {
+    let clean = removed
+        .iter()
+        .all(|feature| matches!(statuses.get(feature), Some(Status::Unused { clean: true } | Status::Structural)));
     if clean { Confidence::High } else { Confidence::Medium }
 }
 
@@ -324,7 +375,7 @@ pub fn confidence(table: &FeatureTable, removed: &BTreeSet<String>, statuses: &B
 mod tests {
     use std::collections::{BTreeMap, BTreeSet};
 
-    use super::{Confidence, FeatureTable, Request, Status, classify, confidence, expand, is_preset, plan, Reference};
+    use super::{Confidence, FeatureTable, Request, Status, classify, confidence, expand, is_preset, mark_switches, plan, Reference};
     use crate::trim::source::{Evidence, ItemKind};
     use crate::trim::usage::Usage;
 
@@ -409,14 +460,18 @@ mod tests {
         );
         let request = Request { features: vec!["full".into()], default_features: true };
         let plan = plan(&table, &request, &BTreeSet::new(), &statuses, &BTreeSet::new()).unwrap();
-        assert_eq!(plan.request.features, ["macros", "net", "parking_lot", "rt-multi-thread"]);
+        assert_eq!(
+            plan.request.features,
+            ["macros", "net", "parking_lot", "rt-multi-thread", "sync"],
+            "sync also changes internal code, so it stays"
+        );
         assert!(plan.request.default_features, "an empty default needs no change");
-        assert_eq!(plan.removed, set(&["bytes", "fs", "full", "io-util", "sync"]));
-        assert_eq!(confidence(&table, &plan.removed, &statuses), Confidence::Medium);
+        assert_eq!(plan.removed, set(&["bytes", "fs", "full", "io-util"]));
+        assert_eq!(confidence(&plan.removed, &statuses), Confidence::High);
 
-        let forced = plan_with(&table, &request, &statuses, &["sync"]);
-        assert!(forced.request.features.contains(&"sync".to_owned()));
-        assert!(!forced.removed.contains("sync"));
+        let forced = plan_with(&table, &request, &statuses, &["fs"]);
+        assert!(forced.request.features.contains(&"fs".to_owned()));
+        assert!(!forced.removed.contains("fs"));
     }
 
     fn plan_with(table: &FeatureTable, request: &Request, statuses: &BTreeMap<String, Status>, force: &[&str]) -> super::Plan {
@@ -451,15 +506,45 @@ mod tests {
         assert!(!plan.request.default_features);
         assert_eq!(plan.request.features, ["cookies", "json"], "explicit features stay");
         assert_eq!(plan.removed, set(&["default", "tls"]));
-        assert_eq!(confidence(&table, &plan.removed, &statuses), Confidence::High);
+        assert_eq!(confidence(&plan.removed, &statuses), Confidence::High);
+    }
+
+    #[test]
+    fn features_under_not_switch_code_unless_another_feature_of_the_set_stays() {
+        let mut statuses: BTreeMap<String, Status> = [
+            ("rt", Status::Used(vec!["spawn".into()])),
+            ("fs", Status::Unused { clean: true }),
+            ("small", Status::Unused { clean: true }),
+        ]
+        .into_iter()
+        .map(|(name, status)| (name.to_owned(), status))
+        .collect();
+        let groups = BTreeSet::from([set(&["fs", "rt"]), set(&["small"])]);
+        mark_switches(&mut statuses, &groups);
+        assert_eq!(statuses["fs"], Status::Unused { clean: true }, "the code of not(any(fs, rt)) never appears while rt stays");
+        assert_eq!(statuses["small"], Status::Unknown(super::SWITCH));
     }
 
     #[test]
     fn classifies_from_evidence_and_usage() {
-        let table = table(&[("net", &["mio/net"]), ("fs", &[]), ("json", &[]), ("tls", &["dep:tls"]), ("serde", &[]), ("std", &[])]);
+        let table = table(&[
+            ("net", &["mio/net"]),
+            ("fs", &[]),
+            ("json", &[]),
+            ("tls", &["dep:tls"]),
+            ("serde", &[]),
+            ("std", &[]),
+            ("fsevent", &["dep:fsevent-sys"]),
+            ("fast", &[]),
+            ("simd", &[]),
+            ("logs", &[]),
+        ]);
         let mut usage = Usage::default();
-        usage.scan_text("use tokio::net::TcpStream; fn f(r: R) { r.json(); }");
-        let reference = Reference { crate_name: "tokio", usage: &usage, anywhere: false };
+        usage.scan_text("use tokio::net::TcpStream; fn f(r: R) { r.json(); tokio::go!(); }");
+        let via_macros = BTreeSet::from(["speed".to_owned()]);
+        let platform_deps = BTreeSet::from(["fsevent-sys".to_owned()]);
+        let reference =
+            Reference { crate_name: "tokio", usage: &usage, anywhere: false, via_macros: &via_macros, platform_deps: &platform_deps };
         let evidence = |items: &[(&str, ItemKind)], private_code, opaque_impls| Evidence {
             items: items.iter().map(|(name, kind)| ((*name).to_owned(), *kind)).collect(),
             private_code,
@@ -475,5 +560,14 @@ mod tests {
         assert!(matches!(classify(&table, "serde", Some(&serde), &reference), Status::Unknown(_)));
         assert!(matches!(classify(&table, "std", None, &reference), Status::Unknown(_)));
         assert_eq!(classify(&table, "tls", None, &reference), Status::Structural);
+
+        let hidden = evidence(&[("Watcher", ItemKind::Path)], 0, 0);
+        assert_eq!(classify(&table, "fsevent", Some(&hidden), &reference), Status::Unknown(super::PLATFORM));
+        let reached = evidence(&[("speed", ItemKind::Path)], 0, 0);
+        assert!(matches!(classify(&table, "fast", Some(&reached), &reference), Status::Used(_)), "reached by an invoked macro");
+        let internal = evidence(&[("Logger", ItemKind::Path)], 2, 0);
+        let status = classify(&table, "logs", Some(&internal), &reference);
+        assert_eq!(status, Status::Unused { clean: false });
+        assert!(status.keeps(), "a feature that also changes internal code is never removed");
     }
 }
