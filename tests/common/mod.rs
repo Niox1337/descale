@@ -27,6 +27,7 @@ pub fn command(program: &str, dir: &Path) -> Command {
         .env_remove("CARGO_TARGET_DIR")
         .env_remove("CARGO_BUILD_TARGET_DIR")
         .env_remove("CARGO_BUILD_BUILD_DIR")
+        // CI sets the color to always, which splits "Compiling foo" with escape codes.
         .env("CARGO_TERM_COLOR", "never")
         .env("CARGO_INCREMENTAL", "1")
         .env("GIT_CONFIG_NOSYSTEM", "1")

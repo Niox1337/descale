@@ -164,6 +164,7 @@ fn age(path: &std::path::Path) {
         .unwrap();
 }
 
+#[cfg(unix)]
 /// A workspace whose crates each read something from outside their own directory. The
 /// `feature` branch changes all of those files.
 fn repo_with_crates_that_read_outside_files(root: &std::path::Path) -> std::path::PathBuf {
@@ -278,7 +279,7 @@ fn rebuilds_crates_that_read_files_of_the_source_worktree() {
     let seeded = String::from_utf8(seeded.stdout).unwrap();
     assert!(seeded.contains("Left out 3 packages"), "{seeded}");
     for name in ["outside", "linked", "manifest"] {
-        assert!(seeded.contains(&format!("{name}, ")), "{seeded}");
+        assert!(seeded.contains(&format!("    {name} ")), "{seeded}");
     }
 
     let build = run("cargo", &feature, &["build", "-v", "--offline"]);
