@@ -24,11 +24,15 @@ pub struct BuildDirs {
 /// Asks Cargo for the directories of the workspace rooted at `workspace`.
 ///
 /// Cargo applies its configuration files, environment variables and path templates.
+/// Only a manifest at the root of `workspace` counts, so a worktree nested inside another
+/// one does not resolve to the enclosing workspace. Rustup is told not to install toolchains.
 pub fn resolve(workspace: &Path) -> Result<BuildDirs, Error> {
     let cargo = env::var_os("CARGO").unwrap_or_else(|| OsString::from("cargo"));
     let output = Command::new(cargo)
         .current_dir(workspace)
-        .args(["metadata", "--format-version", "1", "--no-deps"])
+        .env("RUSTUP_AUTO_INSTALL", "0")
+        .args(["metadata", "--format-version", "1", "--no-deps", "--manifest-path"])
+        .arg(workspace.join("Cargo.toml"))
         .output()
         .map_err(|source| Error::Io {
             context: "failed to run cargo".to_owned(),
