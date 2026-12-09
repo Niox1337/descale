@@ -9,7 +9,7 @@ use std::fs;
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 
-use crate::disk::Walker;
+use crate::disk::{Child, Walker};
 
 /// Number of hexadecimal digits in the metadata hash Cargo appends to unit names.
 const HASH_LEN: usize = 16;
@@ -66,36 +66,71 @@ impl DirUsage {
     }
 }
 
+/// The paths below a build directory sorted by what they are.
+#[derive(Debug, Default)]
+pub struct Classification {
+    pub units: BTreeMap<UnitKey, Vec<PathBuf>>,
+    pub incremental: Vec<PathBuf>,
+    /// Directories that only hold other classified entries, listed for their own allocation.
+    pub directories: Vec<PathBuf>,
+    /// Entries that belong to no unit, such as final artifacts and lock files.
+    pub other: Vec<PathBuf>,
+    pub layouts: BTreeSet<Layout>,
+}
+
 /// Measures everything below `root` and attributes it to units where possible.
 pub fn scan(root: &Path, walker: &mut Walker) -> DirUsage {
+    let classification = classify(root, walker);
+    let mut usage = DirUsage {
+        layouts: classification.layouts,
+        ..DirUsage::default()
+    };
+    for dir in &classification.directories {
+        usage.total += walker.own(dir);
+    }
+    for (key, paths) in classification.units {
+        let bytes: u64 = paths.iter().map(|path| walker.size(path)).sum();
+        usage.total += bytes;
+        usage.units.insert(key, bytes);
+    }
+    for path in &classification.incremental {
+        let bytes = walker.size(path);
+        usage.incremental += bytes;
+        usage.total += bytes;
+    }
+    for path in &classification.other {
+        usage.total += walker.size(path);
+    }
+    usage
+}
+
+/// Sorts the entries below `root` into units, incremental data and everything else.
+/// Only directory listings are read, no sizes are measured.
+pub fn classify(root: &Path, walker: &mut Walker) -> Classification {
     let mut scanner = Scanner {
         walker,
-        usage: DirUsage::default(),
+        found: Classification::default(),
     };
-    scanner.root(root);
-    scanner.usage
+    scanner.directory(root, "", 0);
+    scanner.found
 }
 
 struct Scanner<'a> {
     walker: &'a mut Walker,
-    usage: DirUsage,
+    found: Classification,
 }
 
 #[derive(Default)]
 struct LegacyUnit {
     name: Option<String>,
     named_by_directory: bool,
-    bytes: u64,
+    paths: Vec<PathBuf>,
 }
 
 impl Scanner<'_> {
-    fn root(&mut self, root: &Path) {
-        self.directory(root, "", 0);
-    }
-
     /// Looks for profile directories below `dir`, which sits `depth` levels below the root.
     fn directory(&mut self, dir: &Path, relative: &str, depth: usize) {
-        self.structural(dir);
+        self.found.directories.push(dir.to_path_buf());
         for child in self.walker.children(dir) {
             let name = if relative.is_empty() {
                 child.name.clone()
@@ -103,61 +138,53 @@ impl Scanner<'_> {
                 format!("{relative}/{}", child.name)
             };
             if !child.is_dir {
-                self.other(&child.path);
+                self.found.other.push(child.path);
             } else if is_profile_root(&child.path) {
                 self.profile(&name, &child.path);
             } else if depth + 1 < MAX_PROFILE_DEPTH {
                 self.directory(&child.path, &name, depth + 1);
             } else {
-                self.other(&child.path);
+                self.found.other.push(child.path);
             }
         }
     }
 
     fn profile(&mut self, profile: &str, dir: &Path) {
-        self.structural(dir);
+        self.found.directories.push(dir.to_path_buf());
         let mut legacy: BTreeMap<String, LegacyUnit> = BTreeMap::new();
         for child in self.walker.children(dir) {
             match (child.name.as_str(), child.is_dir) {
-                ("incremental", true) => {
-                    let bytes = self.walker.size(&child.path);
-                    self.usage.incremental += bytes;
-                    self.usage.total += bytes;
-                }
+                ("incremental", true) => self.found.incremental.push(child.path),
                 (".fingerprint", true) => {
-                    self.structural(&child.path);
-                    self.usage.layouts.insert(Layout::Legacy);
+                    self.found.directories.push(child.path.clone());
+                    self.found.layouts.insert(Layout::Legacy);
                     for entry in self.walker.children(&child.path) {
-                        self.legacy_directory(&mut legacy, &entry);
+                        self.legacy_directory(&mut legacy, entry);
                     }
                 }
                 ("deps", true) => {
-                    self.structural(&child.path);
-                    self.usage.layouts.insert(Layout::Legacy);
+                    self.found.directories.push(child.path.clone());
+                    self.found.layouts.insert(Layout::Legacy);
                     for entry in self.walker.children(&child.path) {
-                        let bytes = self.walker.size(&entry.path);
                         match split_hash(&entry.name) {
                             Some(parts) => {
                                 let unit = legacy.entry(parts.hash.to_owned()).or_default();
-                                unit.bytes += bytes;
                                 if !unit.named_by_directory && unit.name.is_none() {
                                     unit.name = Some(parts.name.to_owned());
                                 }
-                                self.usage.total += bytes;
+                                unit.paths.push(entry.path);
                             }
-                            None => self.usage.total += bytes,
+                            None => self.found.other.push(entry.path),
                         }
                     }
                 }
                 ("build", true) => {
-                    self.structural(&child.path);
+                    self.found.directories.push(child.path.clone());
                     for entry in self.walker.children(&child.path) {
-                        self.build_entry(profile, &mut legacy, &entry);
+                        self.build_entry(profile, &mut legacy, entry);
                     }
                 }
-                _ => {
-                    self.other(&child.path);
-                }
+                _ => self.found.other.push(child.path),
             }
         }
         for (hash, unit) in legacy {
@@ -166,70 +193,50 @@ impl Scanner<'_> {
                 name: unit.name.unwrap_or_else(|| "unknown".to_owned()),
                 hash,
             };
-            *self.usage.units.entry(key).or_default() += unit.bytes;
+            self.found.units.entry(key).or_default().extend(unit.paths);
         }
     }
 
-    /// Handles an entry of `.fingerprint`, named `<name>-<hash>`.
-    fn legacy_directory(&mut self, legacy: &mut BTreeMap<String, LegacyUnit>, entry: &crate::disk::Child) {
-        let bytes = self.walker.size(&entry.path);
-        self.usage.total += bytes;
+    /// Handles an entry of `.fingerprint` or a legacy build script directory, named `<name>-<hash>`.
+    fn legacy_directory(&mut self, legacy: &mut BTreeMap<String, LegacyUnit>, entry: Child) {
         match split_hash(&entry.name) {
             Some(parts) if entry.is_dir && parts.rest.is_empty() => {
                 let unit = legacy.entry(parts.hash.to_owned()).or_default();
-                unit.bytes += bytes;
                 unit.name = Some(parts.name.to_owned());
                 unit.named_by_directory = true;
+                unit.paths.push(entry.path);
             }
-            _ => {}
+            _ => self.found.other.push(entry.path),
         }
     }
 
     /// Handles an entry of `build`, either `<name>-<hash>` (legacy) or `<name>/<hash>` (v2).
-    fn build_entry(
-        &mut self,
-        profile: &str,
-        legacy: &mut BTreeMap<String, LegacyUnit>,
-        entry: &crate::disk::Child,
-    ) {
+    fn build_entry(&mut self, profile: &str, legacy: &mut BTreeMap<String, LegacyUnit>, entry: Child) {
         if !entry.is_dir {
-            self.other(&entry.path);
+            self.found.other.push(entry.path);
             return;
         }
         if let Some(parts) = split_hash(&entry.name) {
             if parts.rest.is_empty() {
-                self.usage.layouts.insert(Layout::Legacy);
+                self.found.layouts.insert(Layout::Legacy);
                 self.legacy_directory(legacy, entry);
                 return;
             }
         }
-        self.structural(&entry.path);
+        self.found.directories.push(entry.path.clone());
         for unit_dir in self.walker.children(&entry.path) {
             if unit_dir.is_dir && is_hash(&unit_dir.name) {
-                self.usage.layouts.insert(Layout::V2);
-                let bytes = self.walker.size(&unit_dir.path);
-                self.usage.total += bytes;
+                self.found.layouts.insert(Layout::V2);
                 let key = UnitKey {
                     profile: profile.to_owned(),
                     name: entry.name.clone(),
                     hash: unit_dir.name.clone(),
                 };
-                *self.usage.units.entry(key).or_default() += bytes;
+                self.found.units.entry(key).or_default().push(unit_dir.path);
             } else {
-                self.other(&unit_dir.path);
+                self.found.other.push(unit_dir.path);
             }
         }
-    }
-
-    /// Counts the allocation of a directory entry that is not attributed to any unit.
-    fn structural(&mut self, dir: &Path) {
-        let bytes = self.walker.own(dir);
-        self.usage.total += bytes;
-    }
-
-    fn other(&mut self, path: &Path) {
-        let bytes = self.walker.size(path);
-        self.usage.total += bytes;
     }
 }
 
