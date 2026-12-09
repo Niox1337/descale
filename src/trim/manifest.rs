@@ -399,7 +399,22 @@ fn rewrite_array(array: &mut Array, wanted: &[String]) {
         };
         value.decor_mut().set_prefix(prefix);
         value.decor_mut().set_suffix("");
-        array.insert_formatted(insert_at + offset, value);
+        let at = insert_at + offset;
+        if !multiline && at > 0 && at == array.len() {
+            // The space before the closing bracket belongs to the last entry, so it moves to the
+            // appended one, otherwise the new entry would follow a space and a comma.
+            if let Some(last) = array.get_mut(at - 1) {
+                let suffix = last
+                    .decor()
+                    .suffix()
+                    .and_then(|raw| raw.as_str())
+                    .unwrap_or("")
+                    .to_owned();
+                last.decor_mut().set_suffix("");
+                value.decor_mut().set_suffix(suffix);
+            }
+        }
+        array.insert_formatted(at, value);
     }
     if !multiline {
         if let Some(first) = array.get_mut(0) {
@@ -653,6 +668,24 @@ version = "0.3"
         assert_eq!(
             (line, after),
             (25, vec![r#"shared = { version = "2" }"#.to_owned()])
+        );
+    }
+
+    #[test]
+    fn appended_features_take_the_space_before_the_closing_bracket() {
+        let manifest =
+            "[dependencies]\ntracing = { version = \"0.1\", features = [ \"a\", \"b\" ] }\n";
+        let site = sites(Path::new("Cargo.toml"), manifest)
+            .unwrap()
+            .pop()
+            .unwrap();
+        let text = edit(manifest, &site, &request(&["a", "b", "std"], false)).unwrap();
+        let (_, _, after) = changed_lines(manifest, &text);
+        assert_eq!(
+            after,
+            [
+                r#"tracing = { version = "0.1", default-features = false, features = [ "a", "b", "std" ] }"#
+            ]
         );
     }
 }
