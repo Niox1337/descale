@@ -6,6 +6,7 @@ rust-version = "1.85"
 description = "Descale your Rust builds: trim dependency bloat, prune unused Cargo features and tame target/ sprawl."
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/Niox1337/descale"
+readme = "README.md"
 keywords = ["cargo", "dependencies", "features", "build-cache", "cli"]
 categories = ["development-tools::cargo-plugins", "command-line-utilities"]
 
