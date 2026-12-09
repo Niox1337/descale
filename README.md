@@ -18,14 +18,14 @@ descale is a Cargo companion CLI that seeds new worktrees from existing builds w
 
 Debug builds of one extra worktree made from the same commit, measured on an otherwise idle machine (M-series Mac, 10 cores, and an aarch64 Linux VM on the same Mac). Times are for the worktree's first `cargo build`, disk is what the new worktree added.
 
-| Project | Where | Plain `cargo build` | After `descale worktree seed` |
-|---|---|---|---|
-| [starship](https://github.com/starship/starship), 254 crates | macOS, APFS | 32 to 34 s, 1.96 GB | seed 0.6 to 0.7 s, then 11.1 to 11.6 s (only `starship` compiles), 0.76 to 0.82 GB |
-| [nushell](https://github.com/nushell/nushell), 582 crates | macOS, APFS | 73 to 93 s, 6.0 GB | seed 1.5 to 2.4 s, then 34 to 37 s (the 34 crates that live in the workspace), 3.5 GB |
-| starship, 264 crates | Linux, btrfs (reflinks) | 26 s, 2.36 GB | seed 0.4 to 0.6 s, then 10.3 to 10.9 s, 1.14 GB |
-| starship, 264 crates | Linux, no reflinks (copy fallback) | 28 to 29 s, 2.40 GB | seed 3.4 to 5.0 s copying 1.25 GB, then 12.6 s, 2.41 to 2.46 GB |
+| Project | Where | Plain `cargo build` | Seeded: seed, then first build | Disk added when seeded |
+|---|---|---|---|---|
+| [starship](https://github.com/starship/starship), 254 crates | macOS, APFS | 32 to 34 s, 1.96 GB | 0.6 to 1.1 s, then 0.3 s | 12 to 35 MB |
+| [nushell](https://github.com/nushell/nushell), 582 crates | macOS, APFS | 73 to 93 s, 6.0 GB | 2.6 to 2.9 s, then 0.6 s | 8 to 84 MB |
+| starship, 264 crates | Linux, btrfs (reflinks) | 26 s, 2.2 GB | 0.4 s, then 0.1 s | 2 MB |
+| starship, 264 crates | Linux, no reflinks (copy fallback) | 28 s, 2.4 GB | 2.9 to 3.4 s copying 1.95 GB, then 0.2 s | 1.96 to 1.99 GB |
 
-Seeding saves the dependency builds, in time and, where the file system can clone, in disk. What is left is the workspace's own crates, which Cargo has to compile in every worktree, and their incremental caches. Without cloning (the last row) it still saves compile time but not disk. An earlier run on XFS showed the same disk numbers as btrfs. Numbers depend on your machine and project, `descale report` shows your own.
+The first build of a seeded worktree compiles nothing as long as its sources equal the source worktree's. Once you edit a file, Cargo rebuilds exactly what depends on it. In the seeded nushell worktree, changing the binary crate rebuilt one crate in 7 s, changing a deep library crate (`nu-path`) rebuilt 26 crates in 30 s, the same as in the source worktree. Without cloning (last row) seeding still saves all compile time but not disk. Numbers depend on your machine and project, `descale report` shows your own.
 
 ## The problem: one repository, many `target/` directories
 
@@ -117,10 +117,11 @@ In that listing `base1` and `base2` were built from scratch and `seed1` and `see
 
 ### `descale worktree seed <source>`
 
-Run it inside a new worktree. It clones the compiled third party crates of the `<source>` worktree into the current one, so the first `cargo build` only compiles the workspace's own crates.
+Run it inside a new worktree. It clones the compiled crates of the `<source>` worktree into the current one, so the first `cargo build` compiles nothing and later builds only rebuild what you changed.
 
 - macOS uses `clonefile` on APFS, Linux uses reflinks (`FICLONE`) on XFS and btrfs. Any other file system, or a source on another volume, falls back to a plain copy and says so.
-- Only third party units are cloned. Packages that live in a worktree, including path dependencies inside it and vendored or directory sources, are left out because Cargo trusts them by modification time and a clone could build the wrong code. Build script output that contains the source path is left out too.
+- Third party crates are cloned. The crates of the worktree itself are cloned too, and Cargo only trusts them by the modification time of their source files, so seed fixes the times in the new worktree. A source file that is byte for byte identical to the source worktree's gets the source's modification time, and every changed or new file is touched. Cargo then rebuilds exactly the crates that depend on a changed file. The contents of your files are never modified. `--no-workspace` clones only third party crates and leaves your files alone.
+- Build script output that contains the source path is left out, except generated Rust files, which the compiler reads while compiling.
 - Every path is cloned to a temporary name and renamed into place with fingerprints last, so an interrupted run leaves nothing Cargo would trust. Existing units are never overwritten.
 - It takes Cargo's own locks, so it refuses while either side is building.
 - `--dry-run` shows what would be cloned.
@@ -191,7 +192,7 @@ descale works well next to these tools. Keep cargo-machete or cargo-deny in CI i
 ## Known limits
 
 - The Cargo workspace is looked up below the worktree root of the directory you run in. A worktree without that directory is listed as skipped.
-- Seeding only helps when the source and the destination agree on `RUSTFLAGS`, profile and toolchain, otherwise Cargo recompiles what it cannot reuse.
+- Seeding only helps when the source and the destination agree on `RUSTFLAGS`, profile and toolchain, otherwise Cargo recompiles what it cannot reuse. Debug information in reused crates names the source worktree's paths.
 - Sharing is detected through the first data block of each file of at least 32 KiB, and of every file in units that look cloned. Partially rewritten files and small files outside cloned units count in full. On macOS that costs one open per checked file, so `report` takes seconds on build directories with 100,000 files.
 - Blocks shared with files outside the measured directories (backups, snapshots) still count as used.
 - `report` applies a `CARGO_TARGET_DIR` of your shell to every worktree and says so.
