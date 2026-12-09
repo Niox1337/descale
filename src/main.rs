@@ -50,7 +50,7 @@ fn run(cli: Cli) -> Result<Outcome, Error> {
     };
     match cli.command {
         Command::Report => report::run(&ctx),
-        Command::Deps => deps::run(&ctx),
+        Command::Deps { top, target } => deps::run(&ctx, &deps::Options { top, target }),
         Command::Trim { dry_run, fix } => trim::run(&ctx, dry_run, fix),
         Command::Cache { command } => match command {
             CacheCommand::Why { package } => why::run(&ctx, package.as_deref()),

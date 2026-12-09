@@ -23,7 +23,14 @@ pub enum Command {
     /// Audit build directory disk usage and duplication across git worktrees.
     Report,
     /// Show duplicate crate versions and which dependencies weigh the most.
-    Deps,
+    Deps {
+        /// Rows shown in each section.
+        #[arg(long, default_value_t = 10, value_name = "N")]
+        top: usize,
+        /// Count the dependencies of this target triple instead of the host, or `all` for every platform.
+        #[arg(long, value_name = "TRIPLE")]
+        target: Option<String>,
+    },
     /// Find Cargo features that are enabled but never used.
     Trim {
         /// Print the proposed Cargo.toml changes without writing them. This is the default.
@@ -88,6 +95,12 @@ mod tests {
     #[test]
     fn definition_is_valid() {
         Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn deps_shows_ten_rows_by_default() {
+        let cli = Cli::try_parse_from(["descale", "deps"]).unwrap();
+        assert!(matches!(cli.command, Command::Deps { top: 10, target: None }));
     }
 
     #[test]
