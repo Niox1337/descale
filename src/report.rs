@@ -1,6 +1,5 @@
 //! The `descale report` command.
 
-use std::collections::HashMap;
 use std::env;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -39,28 +38,28 @@ pub fn run(dir: &Path) -> Result<(), Error> {
 
     let mut walker = Walker::new();
     let mut measured: Vec<Measured> = Vec::new();
-    let mut owners: HashMap<PathBuf, usize> = HashMap::new();
+    let mut owners: Vec<(PathBuf, usize)> = Vec::new();
     let mut configured = Vec::new();
     for (worktree, dirs) in resolved {
         let index = measured.len();
         let mut usage = DirUsage::default();
         let mut shared_with = None;
-        let mut directories = vec![dirs.target.clone()];
-        if dirs.build != dirs.target {
-            directories.push(dirs.build.clone());
-        }
-        for directory in directories {
-            let key = directory.canonicalize().unwrap_or_else(|_| directory.clone());
-            match owners.get(&key) {
-                Some(owner) => {
+        configured.push(dirs.build.clone());
+        configured.push(dirs.target.clone());
+        for (directory, key) in distinct_directories(&dirs) {
+            if !directory.exists() {
+                continue;
+            }
+            match owners.iter().find(|(owned, _)| key.starts_with(owned)) {
+                Some((_, owner)) if *owner != index => {
                     shared_with.get_or_insert(*owner);
                 }
+                Some(_) => {}
                 None => {
-                    owners.insert(key, index);
+                    owners.push((key, index));
                     usage.merge(layout::scan(&directory, &mut walker));
                 }
             }
-            configured.push(directory);
         }
         measured.push(Measured {
             worktree: worktree.clone(),
@@ -92,6 +91,23 @@ pub fn run(dir: &Path) -> Result<(), Error> {
             source,
         }),
         _ => Ok(()),
+    }
+}
+
+/// Returns the directories of one workspace with their canonical paths, each distinct location once.
+///
+/// A directory that contains the other one comes first so the nested one is not counted twice.
+/// Otherwise the build directory comes first, which attributes hard linked artifacts to their unit.
+fn distinct_directories(dirs: &BuildDirs) -> Vec<(PathBuf, PathBuf)> {
+    let canonical = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let build = (dirs.build.clone(), canonical(&dirs.build));
+    let target = (dirs.target.clone(), canonical(&dirs.target));
+    if build.1 == target.1 {
+        vec![build]
+    } else if build.1.starts_with(&target.1) {
+        vec![target, build]
+    } else {
+        vec![build, target]
     }
 }
 

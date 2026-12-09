@@ -99,24 +99,17 @@ fn worktree_table(out: &mut String, report: &Report<'_>, styles: &Styles) {
             (None, true) => "(detached)".to_owned(),
             (None, false) => "-".to_owned(),
         };
-        let numbers = match measured.shared_with {
-            Some(other) => {
-                let owner = display_path(&report.measured[other].worktree.path, report.home);
-                [format!("shared with {owner}"), String::new(), String::new()]
-            }
-            None => [
-                format_bytes(row.bytes),
-                format_bytes(row.incremental),
-                format_bytes(row.duplicated),
-            ],
-        };
-        let [bytes, incremental, duplicated] = numbers;
+        let mut location = display_path(&worktree.path, report.home);
+        if let Some(other) = measured.shared_with {
+            let owner = display_path(&report.measured[other].worktree.path, report.home);
+            let _ = write!(location, " (shares a directory with {owner})");
+        }
         rows.push([
-            display_path(&worktree.path, report.home),
+            location,
             branch,
-            bytes,
-            incremental,
-            duplicated,
+            format_bytes(row.bytes),
+            format_bytes(row.incremental),
+            format_bytes(row.duplicated),
         ]);
     }
     let _ = writeln!(out, "\n{}", styles.paint(styles.section, "Worktrees"));
