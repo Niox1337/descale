@@ -408,13 +408,13 @@ impl Graph {
     pub fn host_packages(&self) -> BTreeSet<usize> {
         let built = self.reachable(false);
         let mut host = BTreeSet::new();
-        for package in 0..self.packages.len() {
+        for (package, &is_built) in built.iter().enumerate() {
             let builds = self.edges[package].iter().any(|edge| edge.kinds.build);
             if self.packages[package].proc_macro {
                 host.insert(package);
             }
             if builds || self.packages[package].proc_macro {
-                host.extend(self.compile_time_dependencies(package, !built[package]));
+                host.extend(self.compile_time_dependencies(package, !is_built));
             }
         }
         host
@@ -1115,13 +1115,7 @@ pub mod tests {
 2quote v1.0.0|
 ";
         let graph = Graph::from_trees(&Tree::parse(build), &Tree::parse(test), None).unwrap();
-        let find = |name: &str| {
-            graph
-                .packages
-                .iter()
-                .position(|p| p.name == name)
-                .unwrap()
-        };
+        let find = |name: &str| graph.packages.iter().position(|p| p.name == name).unwrap();
         let built = graph.reachable(false);
         assert!(!built[find("macros")] && !built[find("syn")]);
         assert!(

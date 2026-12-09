@@ -347,7 +347,9 @@ fn analyze(
                 };
                 own + sizes.build_scripts[package]
             }),
-            dependencies: graph.compile_time_dependencies(package, !built[package]).len(),
+            dependencies: graph
+                .compile_time_dependencies(package, !built[package])
+                .len(),
             dev_only: !built[package],
         })
         .collect();
