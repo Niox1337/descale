@@ -371,7 +371,7 @@ pub fn target_cfg(dir: &Path, triple: &str, cfgs: &[String]) -> Result<String, E
 /// This includes workspace members and path dependencies that are not members, which Cargo
 /// hashes relative to the workspace root so their units look identical in every worktree.
 /// The dependency graph is resolved, offline first.
-pub fn local_packages(workspace: &Path) -> Result<BTreeSet<String>, Error> {
+pub fn local_packages(workspace: &Path) -> Result<LocalPackages, Error> {
     let root = workspace
         .canonicalize()
         .unwrap_or_else(|_| workspace.to_path_buf());
@@ -405,30 +405,41 @@ pub fn local_packages(workspace: &Path) -> Result<BTreeSet<String>, Error> {
     ))
 }
 
-fn parse_local_packages(json: &[u8], root: &Path) -> Result<BTreeSet<String>, Error> {
+/// The packages that live inside a workspace directory.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LocalPackages {
+    /// Package names with `-` replaced by `_`.
+    pub names: BTreeSet<String>,
+    /// Directories that hold the manifests of those packages.
+    pub dirs: Vec<PathBuf>,
+}
+
+fn parse_local_packages(json: &[u8], root: &Path) -> Result<LocalPackages, Error> {
     let value: Value = serde_json::from_slice(json)
         .map_err(|err| Error::Cargo(format!("unreadable cargo metadata output: {err}")))?;
     let packages = value
         .get("packages")
         .and_then(Value::as_array)
         .ok_or_else(|| Error::Cargo("cargo metadata listed no packages".to_owned()))?;
-    let mut names = BTreeSet::new();
+    let mut found = LocalPackages::default();
     for package in packages {
         let local = package.get("source").is_none_or(Value::is_null);
-        let manifest = package.get("manifest_path").and_then(Value::as_str);
-        let inside = manifest.is_some_and(|path| {
-            let path = Path::new(path);
-            path.canonicalize()
-                .unwrap_or_else(|_| path.to_path_buf())
-                .starts_with(root)
-        });
+        let manifest = package
+            .get("manifest_path")
+            .and_then(Value::as_str)
+            .map(Path::new)
+            .map(|path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf()));
+        let inside = manifest.as_ref().is_some_and(|path| path.starts_with(root));
         if let (true, true, Some(name)) =
             (local, inside, package.get("name").and_then(Value::as_str))
         {
-            names.insert(name.replace('-', "_"));
+            found.names.insert(name.replace('-', "_"));
+            if let Some(dir) = manifest.as_deref().and_then(Path::parent) {
+                found.dirs.push(dir.to_path_buf());
+            }
         }
     }
-    Ok(names)
+    Ok(found)
 }
 
 fn parse_metadata(json: &[u8]) -> Result<BuildDirs, Error> {
@@ -510,9 +521,13 @@ mod tests {
             {"name":"sibling","source":null,"manifest_path":"/other/sibling/Cargo.toml"},
             {"name":"serde","source":"registry+https://github.com/rust-lang/crates.io-index","manifest_path":"/w/app/serde/Cargo.toml"}
         ]}"#;
-        let names = super::parse_local_packages(json, std::path::Path::new("/w/app")).unwrap();
-        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        let found = super::parse_local_packages(json, std::path::Path::new("/w/app")).unwrap();
+        let names: Vec<&str> = found.names.iter().map(String::as_str).collect();
         assert_eq!(names, ["app", "vendored_lib"]);
+        assert_eq!(
+            found.dirs,
+            [PathBuf::from("/w/app"), PathBuf::from("/w/app/vendor/lib")]
+        );
     }
 
     #[test]
