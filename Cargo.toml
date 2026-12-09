@@ -3,12 +3,12 @@ name = "descale"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.85"
-description = "Descale your Rust builds: trim dependency bloat, prune unused Cargo features and tame target/ sprawl."
+description = "Share Rust build artifacts across git worktrees and AI coding agents with copy-on-write, sweep stale target/ data and spot dependency bloat."
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/Niox1337/descale"
 readme = "README.md"
-keywords = ["cargo", "dependencies", "features", "build-cache", "cli"]
-categories = ["development-tools::cargo-plugins", "command-line-utilities"]
+keywords = ["git-worktree", "target-directory", "build-cache", "disk-usage", "cargo"]
+categories = ["development-tools::cargo-plugins", "development-tools::build-utils", "command-line-utilities"]
 
 [dependencies]
 clap = { version = "4.6", default-features = false, features = [

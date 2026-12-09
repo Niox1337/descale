@@ -5,8 +5,7 @@ use std::path::PathBuf;
 
 use clap::{Parser, Subcommand};
 
-/// Descale your Rust builds: trim dependency bloat, prune unused Cargo
-/// features and tame target/ sprawl.
+/// Top-level command line arguments.
 #[derive(Debug, Parser)]
 #[command(name = "descale", version, about, long_about = None)]
 pub struct Cli {
