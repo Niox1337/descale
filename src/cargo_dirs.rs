@@ -1,5 +1,6 @@
 //! Resolution of the directories Cargo uses for build output.
 
+use std::collections::BTreeSet;
 use std::env;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -16,6 +17,8 @@ pub struct BuildDirs {
     pub target: PathBuf,
     /// Holds intermediate artifacts. Equal to `target` unless `build.build-dir` is set.
     pub build: PathBuf,
+    /// Names of the workspace packages with `-` replaced by `_`.
+    pub packages: BTreeSet<String>,
 }
 
 /// Asks Cargo for the directories of the workspace rooted at `workspace`.
@@ -56,9 +59,21 @@ fn parse_metadata(json: &[u8]) -> Result<BuildDirs, Error> {
         .get("build_directory")
         .and_then(Value::as_str)
         .unwrap_or(target);
+    let packages = value
+        .get("packages")
+        .and_then(Value::as_array)
+        .map(|packages| {
+            packages
+                .iter()
+                .filter_map(|package| package.get("name").and_then(Value::as_str))
+                .map(|name| name.replace('-', "_"))
+                .collect()
+        })
+        .unwrap_or_default();
     Ok(BuildDirs {
         target: PathBuf::from(target),
         build: PathBuf::from(build),
+        packages,
     })
 }
 
@@ -74,6 +89,14 @@ mod tests {
         let dirs = parse_metadata(json).unwrap();
         assert_eq!(dirs.target, PathBuf::from("/w/target"));
         assert_eq!(dirs.build, PathBuf::from("/cache/build"));
+    }
+
+    #[test]
+    fn collects_package_names_with_underscores() {
+        let json = br#"{"packages":[{"name":"my-app"},{"name":"core"}],"target_directory":"/w/target","version":1}"#;
+        let dirs = parse_metadata(json).unwrap();
+        let names: Vec<&str> = dirs.packages.iter().map(String::as_str).collect();
+        assert_eq!(names, ["core", "my_app"]);
     }
 
     #[test]

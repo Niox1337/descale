@@ -45,9 +45,9 @@ pub fn run(dir: &Path) -> Result<(), Error> {
         let index = measured.len();
         let mut usage = DirUsage::default();
         let mut shared_with = None;
-        let mut directories = vec![dirs.target];
-        if dirs.build != directories[0] {
-            directories.push(dirs.build);
+        let mut directories = vec![dirs.target.clone()];
+        if dirs.build != dirs.target {
+            directories.push(dirs.build.clone());
         }
         for directory in directories {
             let key = directory.canonicalize().unwrap_or_else(|_| directory.clone());
@@ -65,6 +65,7 @@ pub fn run(dir: &Path) -> Result<(), Error> {
         measured.push(Measured {
             worktree: worktree.clone(),
             usage,
+            packages: dirs.packages,
             shared_with,
         });
     }

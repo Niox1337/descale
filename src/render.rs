@@ -262,6 +262,7 @@ mod tests {
                 prunable: false,
             },
             usage: DirUsage::default(),
+            packages: Default::default(),
             shared_with: None,
         }
     }

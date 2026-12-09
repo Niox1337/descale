@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 
-use crate::layout::{DirUsage, Layout, UnitKey};
+use crate::layout::{DirUsage, Layout};
 use crate::worktree::Worktree;
 
 /// The build directories of one worktree after measuring them.
@@ -11,6 +11,8 @@ use crate::worktree::Worktree;
 pub struct Measured {
     pub worktree: Worktree,
     pub usage: DirUsage,
+    /// Workspace package names with `-` replaced by `_`. Cargo rebuilds these in every worktree.
+    pub packages: BTreeSet<String>,
     /// Index of an earlier worktree that already accounts for the same build directory.
     pub shared_with: Option<usize>,
 }
@@ -48,6 +50,7 @@ pub struct Analysis {
 ///
 /// A unit counts as duplicated when two worktrees hold the same crate, hash and profile.
 /// The largest copy is kept and every other copy counts as duplicated.
+/// Units of workspace packages are ignored because sharing them saves no compilation.
 pub fn analyze(measured: &[Measured]) -> Analysis {
     let mut analysis = Analysis {
         rows: measured
@@ -64,15 +67,23 @@ pub fn analyze(measured: &[Measured]) -> Analysis {
     analysis.total = analysis.rows.iter().map(|row| row.bytes).sum();
     analysis.incremental = analysis.rows.iter().map(|row| row.incremental).sum();
 
-    let mut copies: BTreeMap<&UnitKey, Vec<(usize, u64)>> = BTreeMap::new();
+    let workspace: BTreeSet<&String> = measured.iter().flat_map(|m| &m.packages).collect();
+    let mut copies: BTreeMap<(&str, String, &str), (&str, Vec<(usize, u64)>)> = BTreeMap::new();
     for (index, m) in measured.iter().enumerate() {
         for (key, bytes) in &m.usage.units {
-            copies.entry(key).or_default().push((index, *bytes));
+            let name = key.name.replace('-', "_");
+            if workspace.contains(&name) {
+                continue;
+            }
+            let entry = copies
+                .entry((&key.profile, name, &key.hash))
+                .or_insert((&key.name, Vec::new()));
+            entry.1.push((index, *bytes));
         }
     }
 
-    let mut crates: BTreeMap<&str, DuplicatedCrate> = BTreeMap::new();
-    for (key, holders) in copies {
+    let mut crates: BTreeMap<String, DuplicatedCrate> = BTreeMap::new();
+    for ((_, name, _), (display, holders)) in copies {
         if holders.len() < 2 {
             continue;
         }
@@ -82,8 +93,8 @@ pub fn analyze(measured: &[Measured]) -> Analysis {
                 kept = position;
             }
         }
-        let entry = crates.entry(&key.name).or_insert_with(|| DuplicatedCrate {
-            name: key.name.clone(),
+        let entry = crates.entry(name).or_insert_with(|| DuplicatedCrate {
+            name: display.to_owned(),
             copies: 0,
             wasted: 0,
         });
@@ -105,6 +116,7 @@ pub fn analyze(measured: &[Measured]) -> Analysis {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
     use std::path::PathBuf;
 
     use super::{Measured, analyze};
@@ -135,6 +147,7 @@ mod tests {
                 prunable: false,
             },
             usage,
+            packages: BTreeSet::new(),
             shared_with: None,
         }
     }
@@ -178,6 +191,30 @@ mod tests {
         let analysis = analyze(&all);
         assert_eq!(analysis.duplicated, 0);
         assert!(analysis.crates.is_empty());
+    }
+
+    #[test]
+    fn ignores_workspace_packages_and_matches_names_across_spellings() {
+        let mut first = measured(
+            &[
+                (key("debug", "my-app", "1111111111111111"), 900),
+                (key("debug", "proc-macro2", "2222222222222222"), 40),
+            ],
+            0,
+        );
+        first.packages.insert("my_app".to_owned());
+        let mut second = measured(
+            &[
+                (key("debug", "my-app", "1111111111111111"), 900),
+                (key("debug", "proc_macro2", "2222222222222222"), 40),
+            ],
+            0,
+        );
+        second.packages.insert("my_app".to_owned());
+        let analysis = analyze(&[first, second]);
+        assert_eq!(analysis.duplicated, 40);
+        assert_eq!(analysis.crates.len(), 1);
+        assert_eq!(analysis.crates[0].name, "proc-macro2");
     }
 
     #[test]
