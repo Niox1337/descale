@@ -13,6 +13,9 @@ use crate::ui::{Styles, display_path, format_bytes, table};
 /// Number of cells of the longest usage bar.
 const BAR_WIDTH: usize = 24;
 
+/// Bars shorter than this are left out.
+const MIN_BAR_WIDTH: usize = 8;
+
 /// Maximum number of crates listed in the duplication table.
 const TOP_CRATES: usize = 10;
 
@@ -37,7 +40,25 @@ pub struct Report<'a> {
     pub bloat: Option<&'a crate::deps::Summary>,
     /// Remarks about the environment that change how the numbers read.
     pub notes: &'a [String],
+    /// Show every worktree instead of the largest ones.
+    pub all: bool,
+    /// Measurements that exceed a limit, which a strict run fails on.
+    pub findings: &'a [Finding],
 }
+
+/// A measurement that exceeds its limit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Finding {
+    pub kind: &'static str,
+    pub bytes: u64,
+    pub limit: u64,
+}
+
+/// Rows of the worktree table before the rest is summarized in one line.
+const TABLE_ROWS: usize = 12;
+
+/// Duplicated bytes below this share of the total do not trigger the seed hint.
+const HINT_MIN_BYTES: u64 = 64_000_000;
 
 /// Renders the report. With `color` the output contains ANSI escape sequences.
 pub fn render(report: &Report<'_>, color: bool) -> String {
@@ -48,6 +69,19 @@ pub fn render(report: &Report<'_>, color: bool) -> String {
 
     if report.measured.is_empty() {
         let _ = writeln!(out, "{}", styles.paint(styles.headline, "No Cargo build directories found"));
+    } else if analysis.total == 0 && report.orphans.is_empty() {
+        let count = report.measured.len();
+        let _ = writeln!(
+            out,
+            "{}",
+            styles.paint(
+                styles.headline,
+                &format!(
+                    "No builds yet in {count} worktree{}. Run cargo build in one of them first.",
+                    if count == 1 { "" } else { "s" }
+                )
+            )
+        );
     } else {
         let count = report.measured.len();
         let share = match (analysis.duplicated, analysis.total) {
@@ -57,8 +91,12 @@ pub fn render(report: &Report<'_>, color: bool) -> String {
                 percent => format!(" ({percent}%)"),
             },
         };
+        let skipped = match report.skipped.len() {
+            0 => String::new(),
+            many => format!(" ({many} skipped)"),
+        };
         let lead = format!(
-            "{} in {count} worktree{}, ",
+            "{} in {count} worktree{}{skipped}, ",
             format_bytes(analysis.total),
             if count == 1 { "" } else { "s" },
         );
@@ -77,13 +115,8 @@ pub fn render(report: &Report<'_>, color: bool) -> String {
         let _ = writeln!(out);
         worktree_table(&mut out, report, &styles);
         crate_table(&mut out, analysis, &styles);
-        bloat_line(&mut out, report.bloat);
-        if analysis.duplicated > 0 {
-            let _ = writeln!(
-                out,
-                "\nSeed a new worktree from an existing build with `descale worktree seed <worktree>` to stop compiling and storing these again."
-            );
-        }
+        bloat_line(&mut out, report.bloat, &styles);
+        seed_hint(&mut out, report);
     }
     orphan_list(&mut out, report, &styles);
     if !report.skipped.is_empty() {
@@ -119,6 +152,18 @@ pub fn report_json(report: &Report<'_>) -> String {
                 "path": measured.worktree.path.display().to_string(),
                 "branch": measured.worktree.branch,
                 "detached": measured.worktree.detached,
+                "locked": measured.worktree.locked,
+                "prunable": measured.worktree.prunable,
+                "build_dir": measured.build_dir.display().to_string(),
+                "target_dir": measured.target_dir.display().to_string(),
+                "layouts": row
+                    .layouts
+                    .iter()
+                    .map(|layout| match layout {
+                        crate::layout::Layout::Legacy => "legacy",
+                        crate::layout::Layout::V2 => "v2",
+                    })
+                    .collect::<Vec<_>>(),
                 "build_bytes": row.bytes,
                 "incremental_bytes": row.incremental,
                 "duplicated_bytes": row.duplicated,
@@ -143,7 +188,7 @@ pub fn report_json(report: &Report<'_>) -> String {
                 "bytes": orphan.bytes,
                 "built_from": orphan.source.display().to_string(),
                 "state": match orphan.certainty {
-                    Certainty::Removed => "worktree_removed",
+                    Certainty::Removed => "worktree_missing",
                     Certainty::SourcesGone => "sources_deleted",
                 },
             })
@@ -166,6 +211,12 @@ pub fn report_json(report: &Report<'_>) -> String {
         "stale_directories": stale,
         "skipped": skipped,
         "unreadable_entries": report.unreadable,
+        "findings": report
+            .findings
+            .iter()
+            .map(|finding| json!({"kind": finding.kind, "bytes": finding.bytes, "limit_bytes": finding.limit}))
+            .collect::<Vec<_>>(),
+        "notes": report.notes,
         "dependency_bloat": report.bloat.map(|bloat| json!({
             "crates_with_several_versions": bloat.crates_with_several_versions,
             "duplicate_versions": bloat.duplicate_versions,
@@ -287,50 +338,160 @@ pub fn seed_summary(summary: &Summary, home: Option<&Path>, color: bool) -> Stri
 }
 
 fn worktree_table(out: &mut String, report: &Report<'_>, styles: &Styles) {
-    let header = ["WORKTREE", "BRANCH", "BUILD DIR", "INCREMENTAL", "DUPLICATED", ""];
+    let header = ["WORKTREE", "BRANCH", "BUILD DIR", "INCREMENTAL", "DUPLICATED"];
+    let measured = report.measured;
+    let parent = common_parent(measured.iter().map(|m| m.worktree.path.as_path()));
     let largest = report.analysis.rows.iter().map(|row| row.bytes).max().unwrap_or(0);
-    let mut rows: Vec<[String; 6]> = Vec::new();
-    for (measured, row) in report.measured.iter().zip(&report.analysis.rows) {
-        let worktree = &measured.worktree;
+
+    // The first worktree stays on top, the others follow by size.
+    let mut order: Vec<usize> = (0..measured.len()).collect();
+    order[1..].sort_by(|a, b| report.analysis.rows[*b].bytes.cmp(&report.analysis.rows[*a].bytes));
+    let shown = if report.all { order.len() } else { order.len().min(TABLE_ROWS) };
+
+    let mut rows: Vec<Vec<String>> = Vec::new();
+    let mut footnotes = Vec::new();
+    for &index in &order[..shown] {
+        let worktree = &measured[index].worktree;
+        let row = &report.analysis.rows[index];
         let branch = match (&worktree.branch, worktree.detached) {
             (Some(name), _) => name.clone(),
             (None, true) => "(detached)".to_owned(),
             (None, false) => "-".to_owned(),
         };
-        let mut location = display_path(&worktree.path, report.home);
-        if let Some(other) = measured.shared_with {
-            let owner = display_path(&report.measured[other].worktree.path, report.home);
-            let _ = write!(location, " (shares a directory with {owner})");
+        let mut location = match &parent {
+            Some(parent) => worktree
+                .path
+                .strip_prefix(parent)
+                .map_or_else(|_| display_path(&worktree.path, report.home), |rest| rest.display().to_string()),
+            None => display_path(&worktree.path, report.home),
+        };
+        if let Some(other) = measured[index].shared_with {
+            location.push_str(" (*)");
+            let owner = display_path(&measured[other].worktree.path, report.home);
+            let name = worktree.path.file_name().map_or_else(
+                || "this worktree".to_owned(),
+                |name| name.to_string_lossy().into_owned(),
+            );
+            footnotes.push(format!("(*) {name} uses the build directory of {owner}"));
         }
-        rows.push([
+        rows.push(vec![
             location,
             branch,
             format_bytes(row.bytes),
             format_bytes(row.incremental),
             format_bytes(row.duplicated),
-            usage_bar(row.bytes, row.duplicated, largest, styles),
         ]);
     }
-    let _ = writeln!(out, "\n{}", styles.paint(styles.section, "Worktrees"));
-    table(out, &header, &rows, &[false, false, true, true, true, false], styles);
+    let hidden = &order[shown..];
+    if !hidden.is_empty() {
+        let bytes: u64 = hidden.iter().map(|&index| report.analysis.rows[index].bytes).sum();
+        let duplicated: u64 = hidden.iter().map(|&index| report.analysis.rows[index].duplicated).sum();
+        rows.push(vec![
+            format!("and {} more", hidden.len()),
+            String::new(),
+            format_bytes(bytes),
+            String::new(),
+            format_bytes(duplicated),
+        ]);
+    }
+
+    let columns = crate::ui::terminal_columns(100);
+    let bar_width = columns
+        .saturating_sub(crate::ui::table_width(&header, &rows) + 2)
+        .min(BAR_WIDTH);
+    let draw_bars = bar_width >= MIN_BAR_WIDTH;
+    let mut header: Vec<&str> = header.to_vec();
+    let mut right = vec![false, false, true, true, true];
+    if draw_bars {
+        header.push("");
+        right.push(false);
+        for (row, &index) in rows.iter_mut().zip(&order[..shown]) {
+            let usage = &report.analysis.rows[index];
+            row.push(usage_bar(usage.bytes, usage.duplicated, largest, bar_width, styles));
+        }
+    }
+    match &parent {
+        Some(parent) => {
+            let title = format!("Worktrees in {}", display_path(parent, report.home));
+            let _ = writeln!(out, "\n{}", styles.paint(styles.section, &title));
+        }
+        None => {
+            let _ = writeln!(out, "\n{}", styles.paint(styles.section, "Worktrees"));
+        }
+    }
+    table(out, &header, &rows, &right, styles);
+    if draw_bars && report.analysis.duplicated > 0 {
+        let (own, shared) = bar_glyphs();
+        let _ = writeln!(out, "  {own} own data   {shared} duplicated in another worktree");
+    }
+    for note in footnotes {
+        let _ = writeln!(out, "  {note}");
+    }
+}
+
+/// The deepest directory that contains every path, when there are at least two paths and it
+/// is not the root.
+fn common_parent<'a>(paths: impl Iterator<Item = &'a Path>) -> Option<std::path::PathBuf> {
+    let mut paths = paths.peekable();
+    let first = paths.next()?;
+    paths.peek()?;
+    let mut common: Vec<_> = first.parent()?.components().collect();
+    for path in paths {
+        let own: Vec<_> = path.components().collect();
+        let shared = common.iter().zip(&own).take_while(|(a, b)| a == b).count();
+        common.truncate(shared);
+    }
+    (common.len() > 1).then(|| common.iter().collect())
+}
+
+/// Characters for own and duplicated data in the usage bars.
+fn bar_glyphs() -> (&'static str, &'static str) {
+    if crate::ui::utf8_locale() {
+        ("\u{2588}", "\u{2591}")
+    } else {
+        ("#", ".")
+    }
 }
 
 /// Draws a bar as long as `bytes` relative to `largest`, with the duplicated share lighter.
-fn usage_bar(bytes: u64, duplicated: u64, largest: u64, styles: &Styles) -> String {
+fn usage_bar(bytes: u64, duplicated: u64, largest: u64, width: usize, styles: &Styles) -> String {
     if bytes == 0 || largest == 0 {
         return String::new();
     }
-    let cells = ((bytes as f64 / largest as f64) * BAR_WIDTH as f64).ceil().max(1.0) as usize;
+    let cells = ((bytes as f64 / largest as f64) * width as f64).ceil().max(1.0) as usize;
     let shared = ((duplicated as f64 / bytes as f64) * cells as f64).round() as usize;
-    let unique = cells - shared.min(cells);
-    format!(
-        "{}{}",
-        "\u{2588}".repeat(unique),
-        styles.paint(styles.warn, &"\u{2591}".repeat(shared.min(cells)))
-    )
+    let shared = shared.min(cells);
+    let (own, dup) = bar_glyphs();
+    let mut bar = own.repeat(cells - shared);
+    if shared > 0 {
+        bar.push_str(&styles.paint(styles.warn, &dup.repeat(shared)));
+    }
+    bar
 }
 
-fn bloat_line(out: &mut String, bloat: Option<&crate::deps::Summary>) {
+fn seed_hint(out: &mut String, report: &Report<'_>) {
+    let analysis = report.analysis;
+    if analysis.duplicated < HINT_MIN_BYTES.max(analysis.total / 20) {
+        return;
+    }
+    let worst = analysis
+        .rows
+        .iter()
+        .enumerate()
+        .max_by_key(|(_, row)| row.duplicated)
+        .map(|(index, _)| index);
+    let reference = display_path(&report.measured[0].worktree.path, report.home);
+    let _ = writeln!(
+        out,
+        "\nSeed new worktrees instead of rebuilding them, run `descale worktree seed {reference}` inside one."
+    );
+    if let Some(worst) = worst.filter(|index| *index != 0) {
+        let name = display_path(&report.measured[worst].worktree.path, report.home);
+        let _ = writeln!(out, "To reclaim the copies in {name}, run `cargo clean` there and seed it.");
+    }
+}
+
+fn bloat_line(out: &mut String, bloat: Option<&crate::deps::Summary>, styles: &Styles) {
     let Some(bloat) = bloat else {
         return;
     };
@@ -338,15 +499,16 @@ fn bloat_line(out: &mut String, bloat: Option<&crate::deps::Summary>) {
         return;
     }
     let count = bloat.crates_with_several_versions;
+    let _ = writeln!(out, "\n{}", styles.paint(styles.section, "Dependencies of this workspace"));
     let mut line = format!(
-        "\n{count} crate{} compiled in several versions",
+        "  {count} crate{} compiled in several versions",
         if count == 1 { " is" } else { "s are" }
     );
     if let Some(heaviest) = &bloat.heaviest {
         let _ = write!(
             line,
-            ", heaviest dependency {} ({} crates)",
-            heaviest.name, heaviest.transitive_crates
+            ". Heaviest dependency is {} {} ({} crates, {} only through it)",
+            heaviest.name, heaviest.version, heaviest.transitive_crates, heaviest.exclusive_crates
         );
     }
     let _ = writeln!(out, "{line}. Run `descale deps` for details.");
@@ -378,7 +540,7 @@ fn orphan_list(out: &mut String, report: &Report<'_>, styles: &Styles) {
         .iter()
         .map(|orphan| {
             let state = match orphan.certainty {
-                Certainty::Removed => "worktree removed",
+                Certainty::Removed => "git lists the worktree as missing",
                 Certainty::SourcesGone => "sources deleted",
             };
             [
@@ -397,6 +559,10 @@ fn orphan_list(out: &mut String, report: &Report<'_>, styles: &Styles) {
             "  Directories marked \"sources deleted\" may belong to other projects that share the location."
         );
     }
+    let _ = writeln!(
+        out,
+        "  `descale cache sweep` removes them, `--include-unmatched` also removes the \"sources deleted\" ones."
+    );
 }
 
 #[cfg(test)]
@@ -422,6 +588,8 @@ mod tests {
             usage: DirUsage::default(),
             packages: Default::default(),
             shared_with: None,
+            build_dir: PathBuf::new(),
+            target_dir: PathBuf::new(),
         }
     }
 
@@ -454,13 +622,16 @@ mod tests {
             home: Some(Path::new("/home/u")),
             bloat: None,
             notes: &[],
+            all: false,
+            findings: &[],
         };
 
         let text = render(&report, false);
 
         assert!(text.starts_with("38.2 GB in 2 worktrees, 15.0 GB duplicated (39%), 3.0 GB left behind\n"));
         assert!(text.contains("descale worktree seed"));
-        assert!(text.contains("~/app-x"));
+        assert!(text.contains("Worktrees in ~"));
+        assert!(text.contains("app-x"));
         assert!(text.contains("syn"));
         assert!(text.contains("~/targets/old"));
         assert!(text.contains("sources deleted"));

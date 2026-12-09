@@ -49,7 +49,18 @@ fn run(cli: Cli) -> Result<Outcome, Error> {
         json: cli.json,
     };
     match cli.command {
-        Command::Report => report::run(&ctx),
+        Command::Report {
+            all,
+            max_duplicated,
+            max_stale,
+        } => report::run(
+            &ctx,
+            &report::Options {
+                all,
+                max_duplicated: max_duplicated.unwrap_or(report::DEFAULT_LIMIT),
+                max_stale: max_stale.unwrap_or(report::DEFAULT_LIMIT),
+            },
+        ),
         Command::Deps { top, target, profile } => deps::run(&ctx, &deps::Options { top, target, profile }),
         Command::Trim { dry_run: _, fix, allow_dirty, run_tests } => {
             trim::run(&ctx, &trim::Options { fix, allow_dirty, run_tests })

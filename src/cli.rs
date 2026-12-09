@@ -21,7 +21,17 @@ pub struct Cli {
 #[derive(Debug, Subcommand)]
 pub enum Command {
     /// Audit build directory disk usage and duplication across git worktrees.
-    Report,
+    Report {
+        /// Show every worktree instead of the largest ones.
+        #[arg(long)]
+        all: bool,
+        /// With --strict, fail when more than this much is duplicated, for example 500MB (default 100MB).
+        #[arg(long, value_name = "SIZE", value_parser = parse_size)]
+        max_duplicated: Option<u64>,
+        /// With --strict, fail when build directories of missing worktrees take more than this (default 100MB).
+        #[arg(long, value_name = "SIZE", value_parser = parse_size)]
+        max_stale: Option<u64>,
+    },
     /// Show duplicate crate versions and which dependencies weigh the most.
     Deps {
         /// Rows shown in each section.
@@ -65,6 +75,10 @@ pub enum Command {
         #[command(subcommand)]
         command: WorktreeCommand,
     },
+}
+
+fn parse_size(text: &str) -> Result<u64, String> {
+    crate::ui::parse_size(text).ok_or_else(|| format!("`{text}` is not a size, try 500MB or 2GB"))
 }
 
 #[derive(Debug, Subcommand)]

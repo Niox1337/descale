@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
+use std::path::PathBuf;
 
 use crate::layout::{DirUsage, Layout};
 use crate::worktree::Worktree;
@@ -15,6 +16,10 @@ pub struct Measured {
     pub packages: BTreeSet<String>,
     /// Index of an earlier worktree that already accounts for the same build directory.
     pub shared_with: Option<usize>,
+    /// Directory Cargo writes intermediate artifacts to.
+    pub build_dir: PathBuf,
+    /// Directory Cargo writes final artifacts to.
+    pub target_dir: PathBuf,
 }
 
 /// Per worktree figures, in the order of the measured worktrees.
@@ -148,6 +153,8 @@ mod tests {
             usage,
             packages: BTreeSet::new(),
             shared_with: None,
+            build_dir: PathBuf::new(),
+            target_dir: PathBuf::new(),
         }
     }
 

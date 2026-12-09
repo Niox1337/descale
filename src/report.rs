@@ -14,7 +14,7 @@ use crate::context::{Context, Outcome};
 use crate::error::Error;
 use crate::layout::{self, DirUsage};
 use crate::orphans;
-use crate::render::{self, Report, Skipped};
+use crate::render::{self, Finding, Report, Skipped};
 use crate::worktree::{self, Worktree};
 
 /// How long the report waits for the dependency summary after it finished measuring.
@@ -23,8 +23,22 @@ const BLOAT_BUDGET: Duration = Duration::from_millis(1500);
 /// Number of `cargo metadata` processes that run at the same time.
 const METADATA_PARALLELISM: usize = 8;
 
+/// What a measurement may reach before a strict run fails, in bytes.
+pub const DEFAULT_LIMIT: u64 = 100_000_000;
+
+/// Options of the report that the command line sets.
+#[derive(Debug, Clone)]
+pub struct Options {
+    /// Show every worktree.
+    pub all: bool,
+    /// Duplicated bytes above this are a finding.
+    pub max_duplicated: u64,
+    /// Bytes of build directories whose worktree git lists as missing above this are a finding.
+    pub max_stale: u64,
+}
+
 /// Audits the build directories of every worktree of the repository containing `dir` and prints the result.
-pub fn run(ctx: &Context) -> Result<Outcome, Error> {
+pub fn run(ctx: &Context, options: &Options) -> Result<Outcome, Error> {
     let dir = ctx.dir.as_path();
     let listed = match worktree::list(dir) {
         Ok(listed) => listed,
@@ -72,6 +86,8 @@ pub fn run(ctx: &Context) -> Result<Outcome, Error> {
             usage: DirUsage::default(),
             packages: dirs.packages.clone(),
             shared_with: None,
+            build_dir: dirs.build.clone(),
+            target_dir: dirs.target.clone(),
         })
         .collect();
     let mut configured = Vec::new();
@@ -115,6 +131,26 @@ pub fn run(ctx: &Context) -> Result<Outcome, Error> {
             ));
         }
     }
+    let mut findings = Vec::new();
+    if analysis.duplicated > options.max_duplicated {
+        findings.push(Finding {
+            kind: "duplicated",
+            bytes: analysis.duplicated,
+            limit: options.max_duplicated,
+        });
+    }
+    let stale: u64 = orphans
+        .iter()
+        .filter(|orphan| orphan.certainty == orphans::Certainty::Removed)
+        .map(|orphan| orphan.bytes)
+        .sum();
+    if stale > options.max_stale {
+        findings.push(Finding {
+            kind: "stale",
+            bytes: stale,
+            limit: options.max_stale,
+        });
+    }
     let report = Report {
         measured: &measured,
         analysis: &analysis,
@@ -124,6 +160,8 @@ pub fn run(ctx: &Context) -> Result<Outcome, Error> {
         home: home.as_deref(),
         bloat: bloat.as_ref(),
         notes: &notes,
+        all: options.all,
+        findings: &findings,
     };
 
     let text = if ctx.json {
@@ -132,8 +170,7 @@ pub fn run(ctx: &Context) -> Result<Outcome, Error> {
         render::render(&report, true)
     };
     crate::ui::print(&text)?;
-    let findings = analysis.duplicated > 0 || !orphans.is_empty();
-    Ok(if findings { Outcome::Findings } else { Outcome::Clean })
+    Ok(if findings.is_empty() { Outcome::Clean } else { Outcome::Findings })
 }
 
 /// The home directory of the current user, used to shorten printed paths.
