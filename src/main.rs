@@ -50,7 +50,7 @@ fn run(cli: Cli) -> Result<Outcome, Error> {
     };
     match cli.command {
         Command::Report => report::run(&ctx),
-        Command::Deps { top, target } => deps::run(&ctx, &deps::Options { top, target }),
+        Command::Deps { top, target, profile } => deps::run(&ctx, &deps::Options { top, target, profile }),
         Command::Trim { dry_run: _, fix, allow_dirty, run_tests } => {
             trim::run(&ctx, &trim::Options { fix, allow_dirty, run_tests })
         }

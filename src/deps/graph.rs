@@ -5,12 +5,13 @@
 //! resolve count, so optional dependencies that no feature enables are absent.
 
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
-use std::path::PathBuf;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
 use super::cfg::TargetCfg;
+use super::tree::{Tree, TreePackage};
 use crate::error::Error;
 
 /// Source of the crates.io index in Cargo package ids.
@@ -72,6 +73,8 @@ pub struct Graph {
     pub edges: Vec<Vec<Edge>>,
     /// Workspace members sorted by name.
     pub members: Vec<usize>,
+    /// Number of distinct feature sets each package is compiled with, 0 when unknown.
+    pub feature_sets: Vec<usize>,
 }
 
 /// A crate name that resolves to several packages.
@@ -158,40 +161,12 @@ impl Graph {
             .get("packages")
             .and_then(Value::as_array)
             .ok_or_else(|| malformed("missing `packages`"))?;
-        let mut packages = Vec::with_capacity(listed.len());
-        let mut index = HashMap::new();
-        for package in listed {
-            let id = text(package, "id")?.to_owned();
-            let manifest = PathBuf::from(text(package, "manifest_path")?);
-            let kinds: Vec<&str> = package
-                .get("targets")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-                .filter_map(|target| target.get("kind").and_then(Value::as_array))
-                .flatten()
-                .filter_map(Value::as_str)
-                .collect();
-            index.insert(id.clone(), packages.len());
-            packages.push(Package {
-                name: text(package, "name")?.to_owned(),
-                version: text(package, "version")?.to_owned(),
-                source: package.get("source").and_then(Value::as_str).map(str::to_owned),
-                root: manifest.parent().map(PathBuf::from).unwrap_or_default(),
-                proc_macro: kinds.contains(&"proc-macro"),
-                build_script: kinds.contains(&"custom-build"),
-                member: false,
-                id,
-            });
-        }
-        let mut members: Vec<usize> = metadata
-            .get("workspace_members")
-            .and_then(Value::as_array)
-            .ok_or_else(|| malformed("missing `workspace_members`"))?
-            .iter()
-            .filter_map(Value::as_str)
-            .filter_map(|id| index.get(id).copied())
-            .collect();
+        let Listing {
+            mut packages,
+            index,
+            mut members,
+            ..
+        } = Listing::read(metadata)?;
         for &member in &members {
             packages[member].member = true;
         }
@@ -269,11 +244,121 @@ impl Graph {
             list.sort_by(|a, b| order(&a.to, &b.to));
             edges[from] = list;
         }
+        let feature_sets = vec![0; packages.len()];
         Ok(Self {
             packages,
             edges,
             members,
+            feature_sets,
         })
+    }
+
+    /// Builds the graph from two runs of `cargo tree --workspace --prefix depth`, one with
+    /// `-e normal,build` and one with `-e normal,build,dev`. Edges that only the second run
+    /// prints count as dev edges. With `metadata`, packages get their ids, directories,
+    /// targets and sources from it, and edges learn whether they are build dependencies.
+    pub fn from_trees(build: &Tree, test: &Tree, metadata: Option<&Value>) -> Result<Self, Error> {
+        let listing = metadata.map(Listing::read).transpose()?;
+        let mut packages: Vec<Package> = Vec::new();
+        let mut index: HashMap<&TreePackage, usize> = HashMap::new();
+        for tree in [build, test] {
+            for (position, named) in tree.packages.iter().enumerate() {
+                if index.contains_key(named) {
+                    continue;
+                }
+                let mut package = match &listing {
+                    Some(listing) => listing.find(named).map(|found| listing.packages[found].clone()),
+                    None => None,
+                }
+                .unwrap_or_else(|| package_from_tree(named));
+                package.proc_macro |= tree.proc_macros.contains(&position);
+                index.insert(named, packages.len());
+                packages.push(package);
+            }
+        }
+        let at = |tree: &Tree, position: usize| index[&tree.packages[position]];
+        let mut members: Vec<usize> = build.roots.iter().map(|&root| at(build, root)).collect();
+        for &member in &members {
+            packages[member].member = true;
+        }
+        let ids: HashMap<&str, usize> = packages.iter().enumerate().map(|(i, p)| (p.id.as_str(), i)).collect();
+        let declared = listing.as_ref().map(|listing| listing.declared_kinds(&ids)).unwrap_or_default();
+
+        let mut merged: Vec<BTreeMap<usize, Kinds>> = vec![BTreeMap::new(); packages.len()];
+        for &(from, to) in &build.edges {
+            let (from, to) = (at(build, from), at(build, to));
+            let kinds = merged[from].entry(to).or_default();
+            match declared.get(&(from, to)) {
+                Some(found) if found.build && !found.normal => kinds.build = true,
+                Some(found) if found.build => {
+                    kinds.build = true;
+                    kinds.normal = true;
+                }
+                _ => kinds.normal = true,
+            }
+        }
+        for &(from, to) in &test.edges {
+            let (from, to) = (at(test, from), at(test, to));
+            let kinds = merged[from].entry(to).or_default();
+            if !kinds.normal && !kinds.build {
+                kinds.dev = true;
+            }
+        }
+        let order = |a: &usize, b: &usize| by_name_and_version(&packages[*a], &packages[*b]);
+        members.sort_by(order);
+        members.dedup();
+        let edges = merged
+            .into_iter()
+            .map(|targets| {
+                let mut list: Vec<Edge> = targets.into_iter().map(|(to, kinds)| Edge { to, kinds }).collect();
+                list.sort_by(|a, b| order(&a.to, &b.to));
+                list
+            })
+            .collect();
+        let mut feature_sets = vec![0; packages.len()];
+        for (position, features) in test.features.iter().enumerate() {
+            feature_sets[at(test, position)] = features.len();
+        }
+        Ok(Self {
+            packages,
+            edges,
+            members,
+            feature_sets,
+        })
+    }
+
+    /// Crates that must be compiled before the build script or proc macro of `package` can run:
+    /// the build dependencies with their dependencies, and for a proc macro its dependencies.
+    pub fn compile_time_dependencies(&self, package: usize) -> Vec<usize> {
+        let mut roots: Vec<usize> = self.edges[package]
+            .iter()
+            .filter(|edge| edge.kinds.build)
+            .map(|edge| edge.to)
+            .collect();
+        if self.packages[package].proc_macro {
+            roots.extend(self.edges[package].iter().filter(|edge| edge.kinds.normal).map(|edge| edge.to));
+        }
+        if roots.is_empty() {
+            return Vec::new();
+        }
+        let seen = self.reach(&roots, false, None);
+        (0..seen.len()).filter(|&index| seen[index] && index != package).collect()
+    }
+
+    /// Packages that build scripts and proc macros need, with the proc macros themselves.
+    /// A cross build compiles them for the host.
+    pub fn host_packages(&self) -> BTreeSet<usize> {
+        let mut host = BTreeSet::new();
+        for package in 0..self.packages.len() {
+            let builds = self.edges[package].iter().any(|edge| edge.kinds.build);
+            if self.packages[package].proc_macro {
+                host.insert(package);
+            }
+            if builds || self.packages[package].proc_macro {
+                host.extend(self.compile_time_dependencies(package));
+            }
+        }
+        host
     }
 
     /// Marks the packages reachable from `roots`. Edges from a member to `cut` are not followed.
@@ -301,12 +386,6 @@ impl Graph {
     /// Packages reachable from the workspace members, members included.
     pub fn reachable(&self, with_dev: bool) -> Vec<bool> {
         self.reach(&self.members, with_dev, None)
-    }
-
-    /// Packages reachable from `package` through normal and build dependencies, without itself.
-    pub fn dependencies_of(&self, package: usize) -> Vec<usize> {
-        let seen = self.reach(&[package], false, None);
-        (0..seen.len()).filter(|&index| seen[index] && index != package).collect()
     }
 
     /// Parent of each package on a shortest path from a workspace member. Paths without dev
@@ -379,9 +458,17 @@ impl Graph {
                         let cause = if compare_versions(&self.packages[package].version, newest) == Ordering::Equal {
                             Cause::Newest
                         } else if who.iter().all(|&from| self.packages[from].member || direct[from]) {
-                            let (members, dependencies) =
-                                who.iter().copied().partition(|&from| self.packages[from].member);
-                            Cause::Fixable { members, dependencies }
+                            // A dependent with the same name re-exports another version of itself.
+                            let (members, dependencies): (Vec<usize>, Vec<usize>) = who
+                                .iter()
+                                .copied()
+                                .filter(|&from| self.packages[from].name != name)
+                                .partition(|&from| self.packages[from].member);
+                            if members.is_empty() && dependencies.is_empty() {
+                                Cause::Deeper
+                            } else {
+                                Cause::Fixable { members, dependencies }
+                            }
                         } else {
                             Cause::Deeper
                         };
@@ -446,6 +533,152 @@ impl Graph {
                 }
             })
             .collect()
+    }
+}
+
+/// The packages of `cargo metadata` output.
+struct Listing {
+    packages: Vec<Package>,
+    index: HashMap<String, usize>,
+    members: Vec<usize>,
+    /// Raw `resolve.nodes` entries.
+    nodes: Vec<Value>,
+}
+
+impl Listing {
+    fn read(metadata: &Value) -> Result<Self, Error> {
+        let listed = metadata
+            .get("packages")
+            .and_then(Value::as_array)
+            .ok_or_else(|| malformed("missing `packages`"))?;
+        let mut packages = Vec::with_capacity(listed.len());
+        let mut index = HashMap::new();
+        for package in listed {
+            let id = text(package, "id")?.to_owned();
+            let manifest = PathBuf::from(text(package, "manifest_path")?);
+            let kinds: Vec<&str> = package
+                .get("targets")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|target| target.get("kind").and_then(Value::as_array))
+                .flatten()
+                .filter_map(Value::as_str)
+                .collect();
+            index.insert(id.clone(), packages.len());
+            packages.push(Package {
+                name: text(package, "name")?.to_owned(),
+                version: text(package, "version")?.to_owned(),
+                source: package.get("source").and_then(Value::as_str).map(str::to_owned),
+                root: manifest.parent().map(PathBuf::from).unwrap_or_default(),
+                proc_macro: kinds.contains(&"proc-macro"),
+                build_script: kinds.contains(&"custom-build"),
+                member: false,
+                id,
+            });
+        }
+        let members = metadata
+            .get("workspace_members")
+            .and_then(Value::as_array)
+            .ok_or_else(|| malformed("missing `workspace_members`"))?
+            .iter()
+            .filter_map(Value::as_str)
+            .filter_map(|id| index.get(id).copied())
+            .collect();
+        let nodes = metadata
+            .get("resolve")
+            .and_then(|resolve| resolve.get("nodes"))
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        Ok(Self {
+            packages,
+            index,
+            members,
+            nodes,
+        })
+    }
+
+    /// The package that `cargo tree` prints as `named`.
+    fn find(&self, named: &TreePackage) -> Option<usize> {
+        let candidates: Vec<usize> = (0..self.packages.len())
+            .filter(|&i| self.packages[i].name == named.name && self.packages[i].version == named.version)
+            .collect();
+        if candidates.len() <= 1 {
+            return candidates.first().copied();
+        }
+        let source = named.source.as_str();
+        let matches = |package: &Package| match (&package.source, source) {
+            (Some(own), "") => CRATES_IO.contains(&own.as_str()),
+            (None, path) => plain_path(&package.root) == plain_path(Path::new(path)),
+            (Some(own), text) => {
+                let bare = own.split_once('+').map_or(own.as_str(), |(_, rest)| rest);
+                !text.is_empty() && (bare.starts_with(text) || text.starts_with(bare) || own.contains(text))
+            }
+        };
+        candidates
+            .iter()
+            .copied()
+            .find(|&i| matches(&self.packages[i]))
+            .or_else(|| candidates.first().copied())
+    }
+
+    /// Normal and build kinds of every resolved edge, keyed by graph indices found through `ids`.
+    fn declared_kinds(&self, ids: &HashMap<&str, usize>) -> HashMap<(usize, usize), Kinds> {
+        let mut found = HashMap::new();
+        for node in &self.nodes {
+            let Some(&from) = node.get("id").and_then(Value::as_str).and_then(|id| ids.get(id)) else {
+                continue;
+            };
+            for dep in node.get("deps").and_then(Value::as_array).into_iter().flatten() {
+                let Some(&to) = dep.get("pkg").and_then(Value::as_str).and_then(|id| ids.get(id)) else {
+                    continue;
+                };
+                let kinds: &mut Kinds = found.entry((from, to)).or_default();
+                for kind in dep.get("dep_kinds").and_then(Value::as_array).into_iter().flatten() {
+                    match kind.get("kind").and_then(Value::as_str) {
+                        Some("build") => kinds.build = true,
+                        Some("dev") => kinds.dev = true,
+                        _ => kinds.normal = true,
+                    }
+                }
+            }
+        }
+        found
+    }
+}
+
+/// A package known only from `cargo tree` output.
+fn package_from_tree(named: &TreePackage) -> Package {
+    let text = named.source.as_str();
+    let is_path = Path::new(text).is_absolute() || text.starts_with('/');
+    let source = if text.is_empty() {
+        Some(CRATES_IO[0].to_owned())
+    } else if is_path {
+        None
+    } else if text.contains("://") && !text.starts_with("registry") {
+        Some(format!("git+{text}"))
+    } else {
+        Some(format!("registry+{text}"))
+    };
+    Package {
+        id: format!("{}@{} {}", named.name, named.version, named.source),
+        name: named.name.clone(),
+        version: named.version.clone(),
+        source,
+        root: if is_path { PathBuf::from(text) } else { PathBuf::new() },
+        proc_macro: false,
+        build_script: false,
+        member: false,
+    }
+}
+
+/// `path` without the `\\?\` prefix that canonical paths carry on Windows.
+pub fn plain_path(path: &Path) -> PathBuf {
+    let text = path.to_string_lossy();
+    match text.strip_prefix(r"\\?\UNC\") {
+        Some(rest) => PathBuf::from(format!(r"\\{rest}")),
+        None => text.strip_prefix(r"\\?\").map_or_else(|| path.to_path_buf(), PathBuf::from),
     }
 }
 
@@ -676,6 +909,40 @@ pub mod tests {
             ("tests-util", "map", "normal"),
         ];
         Graph::parse(&metadata(&packages, &["app"], &deps), None).unwrap()
+    }
+
+    #[test]
+    fn rebuilds_the_graph_from_cargo_tree_output() {
+        use crate::deps::tree::Tree;
+        let build = "\
+0app v0.1.0 (/work/app)|default
+1compat v2.0.0|std
+2compat v1.0.0|
+1fast v1.0.0|
+";
+        let test = "\
+0app v0.1.0 (/work/app)|default
+1compat v2.0.0|std
+2compat v1.0.0|
+1fast v1.0.0|
+1bench v1.0.0|
+2fast v1.0.0|simd
+";
+        let graph = Graph::from_trees(&Tree::parse(build), &Tree::parse(test), None).unwrap();
+        let find = |name: &str, version: &str| {
+            graph.packages.iter().position(|p| p.name == name && p.version == version).unwrap()
+        };
+        let weights = graph.weights();
+        let bench = weights.iter().find(|w| w.package == find("bench", "1.0.0")).unwrap();
+        assert_eq!(bench.kind, DepKind::Dev);
+        assert_eq!(bench.exclusive, [find("bench", "1.0.0")], "fast is a normal dependency too");
+        assert_eq!(graph.feature_sets[find("fast", "1.0.0")], 2);
+
+        let duplicates = graph.duplicates();
+        assert_eq!(duplicates.len(), 1);
+        let old = duplicates[0].versions.iter().find(|v| v.package == find("compat", "1.0.0")).unwrap();
+        // compat 2.0.0 depends on compat 1.0.0 to re-export it, so upgrading compat is no fix.
+        assert!(matches!(old.cause, Cause::Deeper), "{:?}", old.cause);
     }
 
     #[test]

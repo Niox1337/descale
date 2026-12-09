@@ -25,11 +25,20 @@ pub enum Command {
     /// Show duplicate crate versions and which dependencies weigh the most.
     Deps {
         /// Rows shown in each section.
-        #[arg(long, default_value_t = 10, value_name = "N")]
+        #[arg(
+            long,
+            default_value_t = 10,
+            value_name = "N",
+            value_parser = clap::builder::RangedU64ValueParser::<usize>::new().range(1..)
+        )]
         top: usize,
-        /// Count the dependencies of this target triple instead of the host, or `all` for every platform.
+        /// Count the dependencies of this target triple, or `all` for every platform. Defaults to
+        /// the platform Cargo builds for.
         #[arg(long, value_name = "TRIPLE")]
         target: Option<String>,
+        /// Only count the builds of this Cargo profile, such as `dev` or `release`.
+        #[arg(long, value_name = "NAME")]
+        profile: Option<String>,
     },
     /// Find Cargo features that are enabled but never used.
     Trim {
@@ -110,7 +119,8 @@ mod tests {
     #[test]
     fn deps_shows_ten_rows_by_default() {
         let cli = Cli::try_parse_from(["descale", "deps"]).unwrap();
-        assert!(matches!(cli.command, Command::Deps { top: 10, target: None }));
+        assert!(matches!(cli.command, Command::Deps { top: 10, target: None, profile: None }));
+        assert!(Cli::try_parse_from(["descale", "deps", "--top", "0"]).is_err());
     }
 
     #[test]

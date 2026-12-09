@@ -3,6 +3,28 @@
 
 use std::collections::HashSet;
 
+/// The `--cfg` flags of `CARGO_ENCODED_RUSTFLAGS` or `RUSTFLAGS`, which Cargo passes to rustc.
+pub fn rustflags_cfgs() -> Vec<String> {
+    let flags: Vec<String> = match std::env::var("CARGO_ENCODED_RUSTFLAGS") {
+        Ok(encoded) if !encoded.is_empty() => encoded.split('\x1f').map(str::to_owned).collect(),
+        _ => std::env::var("RUSTFLAGS")
+            .unwrap_or_default()
+            .split_whitespace()
+            .map(str::to_owned)
+            .collect(),
+    };
+    let mut cfgs = Vec::new();
+    let mut flags = flags.into_iter();
+    while let Some(flag) = flags.next() {
+        if flag == "--cfg" {
+            cfgs.extend(flags.next());
+        } else if let Some(cfg) = flag.strip_prefix("--cfg=") {
+            cfgs.push(cfg.to_owned());
+        }
+    }
+    cfgs
+}
+
 /// The configuration of one target as printed by `rustc --print cfg`.
 #[derive(Debug, Clone)]
 pub struct TargetCfg {
