@@ -61,11 +61,28 @@ fn cargo_lock_files(dir: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
+/// Takes a shared lock on the Cargo lock files that exist in any of the profile directories
+/// `dirs`. Other shared holders may coexist, a running build excludes it.
+pub fn lock_existing_shared(dirs: &[PathBuf]) -> Result<Held, Busy> {
+    let present: Vec<PathBuf> = dirs.iter().flat_map(|dir| cargo_lock_files(dir)).collect();
+    lock_with(&present, Mode::Shared)
+}
+
 /// Takes an exclusive lock on each file in `paths`. Files that do not exist are skipped.
 pub fn lock_all(paths: &[PathBuf]) -> Result<Held, Busy> {
+    lock_with(paths, Mode::Exclusive)
+}
+
+#[derive(Clone, Copy)]
+enum Mode {
+    Shared,
+    Exclusive,
+}
+
+fn lock_with(paths: &[PathBuf], mode: Mode) -> Result<Held, Busy> {
     let mut held = Held::default();
     for path in paths {
-        match try_lock(path) {
+        match try_lock(path, mode) {
             Ok(Lock::Held(file)) => held.files.push(file),
             Ok(Lock::Free) => {}
             Ok(Lock::Busy) => return Err(Busy::InUse(path.clone())),
@@ -89,12 +106,16 @@ enum Lock {
 /// Tries to take an exclusive `flock` without waiting. Cargo and rustc lock with `flock` on
 /// Unix, so a build that is running makes this fail.
 #[cfg(unix)]
-fn try_lock(path: &Path) -> io::Result<Lock> {
+fn try_lock(path: &Path, mode: Mode) -> io::Result<Lock> {
     use std::os::fd::AsRawFd;
 
     let file = File::open(path)?;
+    let operation = match mode {
+        Mode::Shared => libc::LOCK_SH,
+        Mode::Exclusive => libc::LOCK_EX,
+    };
     // SAFETY: the descriptor stays open for the whole call.
-    let status = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+    let status = unsafe { libc::flock(file.as_raw_fd(), operation | libc::LOCK_NB) };
     if status == 0 {
         return Ok(Lock::Held(file));
     }
@@ -112,7 +133,7 @@ fn try_lock(path: &Path) -> io::Result<Lock> {
 /// upgrade to `LockFileEx` kept for the whole removal when builds on Windows must be protected
 /// against a build that starts during a sweep.
 #[cfg(windows)]
-fn try_lock(path: &Path) -> io::Result<Lock> {
+fn try_lock(path: &Path, _mode: Mode) -> io::Result<Lock> {
     use std::os::windows::fs::OpenOptionsExt;
 
     /// `ERROR_SHARING_VIOLATION`, returned while another process has the file open.
@@ -125,7 +146,7 @@ fn try_lock(path: &Path) -> io::Result<Lock> {
 }
 
 #[cfg(not(any(unix, windows)))]
-fn try_lock(path: &Path) -> io::Result<Lock> {
+fn try_lock(path: &Path, _mode: Mode) -> io::Result<Lock> {
     std::fs::metadata(path).map(|_| Lock::Free)
 }
 
@@ -134,7 +155,7 @@ mod tests {
     use std::fs::{self, File};
     use std::os::fd::AsRawFd;
 
-    use super::{Busy, lock_existing, lock_profile};
+    use super::{Busy, lock_existing, lock_existing_shared, lock_profile};
 
     #[test]
     fn a_profile_locked_by_another_holder_is_busy_until_released() {
@@ -159,5 +180,19 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         assert_eq!(lock_profile(dir.path()).unwrap_err(), Busy::NoLockFile);
         assert!(lock_existing(&[dir.path().to_path_buf()]).is_ok());
+    }
+
+    #[test]
+    fn shared_holders_coexist_and_exclude_an_exclusive_holder() {
+        let dir = tempfile::tempdir().unwrap();
+        let lock = dir.path().join(".cargo-build-lock");
+        fs::write(&lock, "").unwrap();
+        let dirs = [dir.path().to_path_buf()];
+
+        let first = lock_existing_shared(&dirs).unwrap();
+        let second = lock_existing_shared(&dirs).unwrap();
+        assert_eq!(lock_existing(&dirs).unwrap_err(), Busy::InUse(lock.clone()));
+        drop((first, second));
+        assert!(lock_existing(&dirs).is_ok());
     }
 }
