@@ -252,6 +252,7 @@ mod tests {
                 branch: Some(branch.to_owned()),
                 bare: false,
                 detached: false,
+                locked: false,
                 prunable: false,
             },
             usage: DirUsage::default(),

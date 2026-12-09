@@ -13,6 +13,8 @@ pub struct Worktree {
     pub branch: Option<String>,
     pub bare: bool,
     pub detached: bool,
+    /// The worktree is locked, which git does for worktrees on storage that may be unmounted.
+    pub locked: bool,
     /// Git considers the worktree administrative data stale because its directory is gone.
     pub prunable: bool,
 }
@@ -54,6 +56,7 @@ fn parse_porcelain(text: &str) -> Vec<Worktree> {
                 branch: None,
                 bare: false,
                 detached: false,
+                locked: false,
                 prunable: false,
             });
             continue;
@@ -68,6 +71,7 @@ fn parse_porcelain(text: &str) -> Vec<Worktree> {
             }
             "bare" => entry.bare = true,
             "detached" => entry.detached = true,
+            "locked" => entry.locked = true,
             "prunable" => entry.prunable = true,
             _ => {}
         }
@@ -108,6 +112,8 @@ prunable gitdir file points to non-existent location
         assert_eq!(worktrees[0].path, PathBuf::from("/work/repo"));
         assert_eq!(worktrees[0].branch.as_deref(), Some("main"));
         assert_eq!(worktrees[1].branch.as_deref(), Some("feature/x"));
+        assert!(worktrees[1].locked);
+        assert!(!worktrees[0].locked);
         assert!(worktrees[2].detached);
         assert_eq!(worktrees[2].branch, None);
         assert!(worktrees[3].prunable);

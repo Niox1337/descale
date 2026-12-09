@@ -144,6 +144,7 @@ mod tests {
                 branch: None,
                 bare: false,
                 detached: false,
+                locked: false,
                 prunable: false,
             },
             usage,

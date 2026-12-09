@@ -9,7 +9,7 @@ use crate::worktree::Worktree;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Certainty {
-    /// The sources belong to a worktree that git still lists as prunable.
+    /// The sources belong to a worktree that git still lists and whose directory is gone.
     Removed,
     /// The sources are gone and lay next to the existing worktrees.
     /// They may belong to a project that never was a worktree of this repository.
@@ -40,6 +40,7 @@ pub fn find(worktrees: &[Worktree], configured: &[PathBuf], walker: &mut Walker)
         .map(|worktree| Known {
             path: lenient_canonical(&worktree.path),
             prunable: worktree.prunable,
+            locked: worktree.locked,
         })
         .collect();
     let configured: BTreeSet<PathBuf> = configured.iter().map(|dir| lenient_canonical(dir)).collect();
@@ -83,6 +84,7 @@ pub fn find(worktrees: &[Worktree], configured: &[PathBuf], walker: &mut Walker)
 struct Known {
     path: PathBuf,
     prunable: bool,
+    locked: bool,
 }
 
 /// Classifies a build directory from all of its source files. Every file must give the same
@@ -103,7 +105,7 @@ fn classify(source_file: &Path, worktrees: &[Known]) -> Option<(PathBuf, Certain
         .filter(|worktree| source_file.starts_with(&worktree.path))
         .max_by_key(|worktree| worktree.path.components().count());
     if let Some(worktree) = owner {
-        let removed = worktree.prunable || !worktree.path.exists();
+        let removed = !worktree.locked && (worktree.prunable || !worktree.path.exists());
         return removed.then(|| (worktree.path.clone(), Certainty::Removed));
     }
     if source_file.exists() {
@@ -159,6 +161,7 @@ mod tests {
             branch: None,
             bare: false,
             detached: false,
+            locked: false,
             prunable,
         }
     }
@@ -182,9 +185,10 @@ mod tests {
         fs::create_dir_all(base.join("repo")).unwrap();
         fs::create_dir_all(base.join("elsewhere")).unwrap();
         let known = [
-            Known { path: base.join("repo"), prunable: false },
-            Known { path: base.join("stale"), prunable: true },
-            Known { path: base.join("repo/.worktrees/old"), prunable: true },
+            Known { path: base.join("repo"), prunable: false, locked: false },
+            Known { path: base.join("stale"), prunable: true, locked: false },
+            Known { path: base.join("repo/.worktrees/old"), prunable: true, locked: false },
+            Known { path: base.join("usb"), prunable: false, locked: true },
         ];
 
         let in_live = classify(&base.join("repo/src/lib.rs"), &known);
@@ -195,6 +199,9 @@ mod tests {
 
         let in_pruned = classify(&base.join("stale/src/lib.rs"), &known);
         assert_eq!(in_pruned, Some((base.join("stale"), Certainty::Removed)));
+
+        let locked = classify(&base.join("usb/src/lib.rs"), &known);
+        assert_eq!(locked, None);
 
         let sibling = classify(&base.join("deleted/crates/a/src/lib.rs"), &known);
         assert_eq!(sibling, Some((base.join("deleted"), Certainty::SourcesGone)));
@@ -211,7 +218,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let base = lenient_canonical(dir.path());
         fs::create_dir_all(base.join("repo")).unwrap();
-        let known = [Known { path: base.join("repo"), prunable: false }];
+        let known = [Known { path: base.join("repo"), prunable: false, locked: false }];
 
         let both_gone = [base.join("gone/a/src/lib.rs"), base.join("gone/b/src/lib.rs")];
         assert_eq!(
