@@ -142,8 +142,10 @@ pub fn run(ctx: &Context, source: &Path, dry_run: bool, workspace: bool) -> Resu
         .cloned()
         .collect();
     if reuse_workspace && has_local_builds(&destination_dirs.build, &local_names) {
-        summary.workspace_note =
-            Some("this worktree already has builds of them, new modification times would make them wrong".to_owned());
+        summary.workspace_note = Some(
+            "It already has builds of them, and new modification times would make those wrong"
+                .to_owned(),
+        );
         reuse_workspace = false;
     }
     let mut checker = Checker::default();

@@ -148,7 +148,7 @@ impl Sync {
             // Outside of the worktree both links must reach the very same file.
             if counterpart.canonicalize().ok().as_deref() != Some(target.as_path()) {
                 self.fail(format!(
-                    "{} points outside of the worktree to {}, which the source worktree does not use",
+                    "The link {} points outside of the worktree to {}, which the source worktree does not use",
                     link.display(),
                     target.display()
                 ));
@@ -183,7 +183,10 @@ impl Sync {
             // A changed file that keeps an old time would look built, an identical one only
             // costs a rebuild.
             if !same {
-                self.fail(format!("cannot touch {} ({err})", destination.display()));
+                self.fail(format!(
+                    "The modification time of {} cannot be changed ({err})",
+                    destination.display()
+                ));
             }
             self.done.insert(destination.to_path_buf(), same);
             return same;
@@ -209,7 +212,7 @@ impl Sync {
             self.visit(&destination, &source);
         } else if !(destination.is_file() && files_equal(&destination, &source)) {
             self.fail(format!(
-                "{} lies outside of the worktree and differs from the source worktree's file",
+                "The file {} lies outside of the worktree and differs from the source worktree's",
                 destination.display()
             ));
         }

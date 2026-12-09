@@ -35,13 +35,19 @@ fn seeded_worktree_reuses_dependencies_and_identical_workspace_crates() {
     );
     let preview = String::from_utf8(preview.stdout).unwrap();
     assert!(preview.contains("Would seed"), "{preview}");
-    assert!(preview.contains("2 dependency builds"), "{preview}");
+    assert!(
+        preview.contains("1 dependency build and 1 build of the packages of this worktree"),
+        "{preview}"
+    );
     assert!(!feature.join("target").exists());
 
     let seeded = descale(&feature, &["worktree", "seed", repo.to_str().unwrap()]);
     let seeded = String::from_utf8(seeded.stdout).unwrap();
-    assert!(seeded.contains("2 dependency builds"), "{seeded}");
-    assert!(seeded.contains("Reused 1 of them"), "{seeded}");
+    assert!(
+        seeded.contains("1 dependency build and 1 build of the packages of this worktree"),
+        "{seeded}"
+    );
+    assert!(seeded.contains("got its modification time"), "{seeded}");
 
     let build = run("cargo", &feature, &["build", "-v", "--offline"]);
     let log = String::from_utf8_lossy(&build.stderr);
@@ -128,7 +134,10 @@ fn rebuilds_a_crate_of_the_worktree_whose_sources_differ() {
 
     let seeded = descale(&feature, &["worktree", "seed", repo.to_str().unwrap()]);
     let seeded = String::from_utf8(seeded.stdout).unwrap();
-    assert!(seeded.contains("Reused 2 of them"), "{seeded}");
+    assert!(
+        seeded.contains("2 builds of the packages of this worktree"),
+        "{seeded}"
+    );
 
     let build = run("cargo", &feature, &["build", "-v", "--offline"]);
     let log = String::from_utf8_lossy(&build.stderr);

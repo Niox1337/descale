@@ -362,10 +362,18 @@ pub fn seed_summary(summary: &Summary, home: Option<&Path>, color: bool) -> Stri
     let source = display_path(&summary.source, home);
     let destination = display_path(&summary.destination, home);
     let units = summary.units;
-    let noun = if units == 1 {
-        "dependency build"
-    } else {
-        "dependency builds"
+    let plural = |count: usize| if count == 1 { "" } else { "s" };
+    let own = summary.local_units;
+    let dependencies = units - own;
+    let dependency_builds = format!("{dependencies} dependency build{}", plural(dependencies));
+    let own_builds = format!(
+        "{own} build{} of the packages of this worktree",
+        plural(own)
+    );
+    let what = match (dependencies, own) {
+        (_, 0) => dependency_builds,
+        (0, _) => own_builds,
+        _ => format!("{dependency_builds} and {own_builds}"),
     };
 
     let headline = if summary.dry_run {
@@ -389,21 +397,17 @@ pub fn seed_summary(summary: &Summary, home: Option<&Path>, color: bool) -> Stri
     } else if units == 0 {
         let _ = writeln!(out, "  The source has no dependency builds to clone.");
     } else if summary.dry_run {
-        let _ = writeln!(
-            out,
-            "  {units} {noun}, {}",
-            format_bytes(summary.planned_bytes)
-        );
+        let _ = writeln!(out, "  {what}, {}", format_bytes(summary.planned_bytes));
     } else if stats.copied_bytes == 0 {
         let _ = writeln!(
             out,
-            "  {units} {noun}, {} cloned with copy-on-write, sharing data blocks with the source",
+            "  {what}, {} cloned with copy-on-write, sharing data blocks with the source",
             format_bytes(stats.cloned_bytes)
         );
     } else if stats.cloned_bytes == 0 {
         let _ = writeln!(
             out,
-            "  {units} {noun}, {} copied because copy-on-write is not available between these locations",
+            "  {what}, {} copied because copy-on-write is not available between these locations",
             format_bytes(stats.copied_bytes)
         );
         let _ = writeln!(
@@ -413,7 +417,7 @@ pub fn seed_summary(summary: &Summary, home: Option<&Path>, color: bool) -> Stri
     } else {
         let _ = writeln!(
             out,
-            "  {units} {noun}, {} cloned and {} copied",
+            "  {what}, {} cloned and {} copied",
             format_bytes(stats.cloned_bytes),
             format_bytes(stats.copied_bytes)
         );
@@ -421,14 +425,14 @@ pub fn seed_summary(summary: &Summary, home: Option<&Path>, color: bool) -> Stri
     if summary.workspace && summary.local_units > 0 {
         let _ = writeln!(
             out,
-            "  {} of them are builds of the packages of this worktree. Files identical to the source worktree's ({}) got its modification time and the others ({}) were touched, so Cargo rebuilds only what changed.",
-            summary.local_units, summary.dated_files, summary.touched_files
+            "  {} files identical to the source worktree's got its modification time and {} that differ or are new were touched, so Cargo rebuilds only what changed.",
+            summary.dated_files, summary.touched_files
         );
     }
     if let Some(note) = &summary.workspace_note {
         let _ = writeln!(
             out,
-            "  Left out the builds of the packages of this worktree, {note}."
+            "  Left out the builds of the packages of this worktree. {note}."
         );
     }
     if !summary.pinned.is_empty() {
