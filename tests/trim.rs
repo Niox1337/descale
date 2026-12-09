@@ -247,3 +247,59 @@ fn rolls_back_a_proposal_that_breaks_the_build() {
         "the stale lock file is restored byte for byte"
     );
 }
+
+#[test]
+fn refuses_to_edit_a_member_outside_the_workspace() {
+    let temp = tempfile::tempdir().unwrap();
+    lean(temp.path());
+    local_crate(
+        temp.path(),
+        "outside",
+        "workspace = \"../repo\"\n\n[dependencies]\nlean = { path = \"../lean\" }\n",
+        "pub fn answer() -> u32 { lean::value() }\n",
+    );
+    let repo = temp.path().join("repo");
+    write(
+        &repo.join("Cargo.toml"),
+        "[workspace]\nmembers = [\"../outside\"]\nresolver = \"2\"\n",
+    );
+    write(&repo.join(".gitignore"), "target\n");
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-q", "-m", "initial"]);
+    let manifest = temp.path().join("outside/Cargo.toml");
+    let original = fs::read(&manifest).unwrap();
+
+    let dry = descale(&repo, &["trim"]);
+    assert!(String::from_utf8_lossy(&dry.stdout).contains("proposed   lean"));
+
+    let fixed = descale(&repo, &["trim", "--fix", "--allow-dirty"]);
+    assert!(!fixed.status.success());
+    assert!(String::from_utf8_lossy(&fixed.stderr).contains("outside the workspace root"));
+    assert_eq!(fs::read(&manifest).unwrap(), original);
+}
+
+#[test]
+fn keeps_a_feature_that_re_exports_a_dependency_with_a_glob() {
+    let temp = tempfile::tempdir().unwrap();
+    local_crate(temp.path(), "extra", "", "pub fn value() -> u32 { 3 }\n");
+    local_crate(
+        temp.path(),
+        "wrap",
+        "\n[features]\ndefault = [\"macros\"]\nmacros = [\"dep:extra\"]\n\n\
+         [dependencies]\nextra = { path = \"../extra\", optional = true }\n",
+        "#[cfg(feature = \"macros\")]\npub use extra::*;\n",
+    );
+    let repo = repo(
+        temp.path(),
+        "wrap = { path = \"../wrap\" }\n",
+        "pub fn answer() -> u32 { wrap::value() }\n",
+    );
+    let output = descale(&repo, &["trim", "--strict"]);
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{text}");
+    assert!(
+        text.contains("No unused feature pulls in a crate"),
+        "{text}"
+    );
+}
