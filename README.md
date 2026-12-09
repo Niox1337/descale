@@ -93,12 +93,15 @@ Every command accepts `--json` for one machine readable document on standard out
 
 Read only and zero configuration. It finds every worktree of the repository, asks Cargo where each one builds, and measures all build directories in one pass.
 
-- Leads with one line such as `7.7 GB in 5 worktrees, 2.5 GB duplicated (32%)`, then a table with a usage bar per worktree.
+- Leads with one line such as `7.7 GB in 5 worktrees, 2.5 GB duplicated (32%)`, then a table with a usage bar per worktree. Seeded worktrees add almost nothing to the duplicated figure, and a repository without duplicates says `nothing duplicated`.
 - Shows how much of each build directory is incremental cache and how much is dependency builds that another worktree already holds.
 - Ranks the crates whose copies waste the most space.
-- Lists build directories whose sources are gone, such as leftovers of a removed worktree that built into an external `target-dir`.
+- Lists build directories whose sources are gone, such as leftovers of a removed worktree that built into an external `target-dir`. `worktree gone` means git still lists the worktree as missing, `sources gone` means the sources were deleted and the directory may belong to another project.
+- Ends with next steps that name the command to run, for example `descale cache sweep --dry-run` for the leftovers or `descale worktree seed` for duplicated builds. On a file system that cannot share blocks it says that seeding saves compile time but not disk.
 - With `--deps` it adds a one line summary of the dependency bloat of the workspace, which runs `cargo tree`.
 - Understands both build directory layouts (`deps/` and `.fingerprint/` before Cargo 1.100, `build/<package>/<hash>/` since) and honors `target-dir`, `build-dir` and their environment variables.
+
+The output fits the terminal. Columns are dropped from the least important one (the bars, then the branch) and long paths are cut in the middle before anything else goes. The table lists the 12 largest worktrees and sums up the rest in one row, worktrees without any build are counted in a line below, and `--all` lists every worktree. Colors follow `NO_COLOR` and are left out when the output is piped, where paths stay whole and the width comes from `COLUMNS` if you set it.
 
 ```text
 7.7 GB in 5 worktrees, 2.5 GB duplicated (32%)
@@ -111,6 +114,12 @@ Worktrees in ~/code/bench
   seed1     bench-seed1   800.8 MB     179.9 MB     10.0 MB  ██████████
   seed2     bench-seed2   792.3 MB     179.9 MB      1.6 MB  ██████████
   █ own data   ░ duplicated in another worktree
+
+Next steps
+  - Start new worktrees from a built one instead of compiling them, run
+    `descale worktree seed ~/code/bench/starship` inside the new worktree.
+  - To reclaim the 1.2 GB that base2 duplicates, run
+    `cd ~/code/bench/base2 && cargo clean && descale worktree seed ~/code/bench/starship`.
 ```
 
 In that listing `base1` and `base2` were built from scratch and `seed1` and `seed2` were seeded. A dependency build counts as duplicated when the same crate with the same hash exists in more than one worktree, and the copy in the earliest listed worktree is the reference. Blocks that clones share are counted once, so seeded worktrees show almost no duplication. The packages of the workspace itself are left out because Cargo rebuilds them in every worktree.
@@ -170,7 +179,8 @@ Experimental in 0.1.0. Verification catches changes that stop compiling but cann
 
 Every command prints one JSON document with `--json` (`{"command": ..., "schema": 1, ...}`, sizes in bytes, nothing else on standard output). With `--strict` a command that found something exits with status 2, errors exit with 1. `cache sweep` counts only what it would remove, items it keeps on purpose are no finding.
 
-- `report` fails when more than 100 MB is duplicated or when build directories of missing worktrees take more than 100 MB. Change the limits with `--max-duplicated <SIZE>` and `--max-stale <SIZE>`, for example `--max-duplicated 0` to require fully seeded worktrees.
+- `report` fails when more than 100 MB is duplicated or when build directories of missing worktrees take more than 100 MB. Change the limits with `--max-duplicated <SIZE>` and `--max-stale <SIZE>`, for example `--max-duplicated 0` to require fully seeded worktrees. Leftovers marked `sources gone` do not count because they may belong to other projects. With `--strict` or a limit on the command line the text ends with a `Limits` section that shows each measurement against its limit and names the flag to raise.
+- `report --json` lists, in `schema` 1, `total_bytes`, `duplicated_bytes`, `incremental_bytes` and `stale_bytes` for the whole repository and then `worktrees` (`path`, `branch`, `detached`, `locked`, `prunable`, `build_dir`, `target_dir`, `layouts`, `total_bytes`, `incremental_bytes`, `duplicated_bytes`, `shares_directory_with`), `duplicated_crates` (`name`, `worktrees`, `duplicated_bytes`), `stale_directories` (`path`, `total_bytes`, `built_from`, `state` as `worktree_missing` or `sources_deleted`), `skipped`, `unreadable_entries`, `strict`, `limits` (`max_duplicated_bytes`, `max_stale_bytes`), `findings` (`kind` as `duplicated` or `stale`, `measured_bytes`, `limit_bytes`), `notes` and `dependency_bloat`. The document always holds every row, `--all` only changes the text. Fields are never renamed within a schema version, new ones can appear.
 - `deps` fails when a crate is compiled in several versions.
 - `cache why` fails when packages are compiled more than once or a build script would rerun in this environment.
 - `cache sweep` fails while stale data remains, `trim` fails while it has proposals.
