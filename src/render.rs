@@ -77,10 +77,13 @@ pub fn render(report: &Report<'_>, color: bool) -> String {
         }
     }
     if report.unreadable > 0 {
+        let (count, noun) = match report.unreadable {
+            1 => ("1".to_owned(), "entry"),
+            many => (many.to_string(), "entries"),
+        };
         let _ = writeln!(
             out,
-            "\n{} entries could not be read, so the numbers above may be too low.",
-            report.unreadable
+            "\n{count} {noun} could not be read, so the numbers above may be too low."
         );
     }
     out

@@ -2,6 +2,7 @@
 
 use std::collections::HashSet;
 use std::fs::{self, Metadata};
+use std::io;
 use std::path::{Path, PathBuf};
 
 /// A directory entry returned by [`Walker::children`].
@@ -26,16 +27,19 @@ impl Walker {
         Self::default()
     }
 
-    /// Number of entries that could not be inspected so far.
+    /// Number of entries that could not be inspected so far. Entries that vanish are not counted.
     pub fn unreadable(&self) -> u64 {
         self.unreadable
     }
 
     /// Lists the entries of a directory sorted by name, or nothing when it cannot be read.
     pub fn children(&mut self, dir: &Path) -> Vec<Child> {
-        let Ok(entries) = fs::read_dir(dir) else {
-            self.unreadable += 1;
-            return Vec::new();
+        let entries = match fs::read_dir(dir) {
+            Ok(entries) => entries,
+            Err(err) => {
+                self.note(&err);
+                return Vec::new();
+            }
         };
         let mut children = Vec::new();
         for entry in entries {
@@ -45,7 +49,7 @@ impl Walker {
                     path,
                     is_dir: file_type.is_dir(),
                 }),
-                Err(_) => self.unreadable += 1,
+                Err(err) => self.note(&err),
             }
         }
         children.sort_by(|a, b| a.name.cmp(&b.name));
@@ -56,8 +60,8 @@ impl Walker {
     pub fn size(&mut self, path: &Path) -> u64 {
         match fs::symlink_metadata(path) {
             Ok(meta) => self.entry(path, &meta),
-            Err(_) => {
-                self.unreadable += 1;
+            Err(err) => {
+                self.note(&err);
                 0
             }
         }
@@ -68,17 +72,27 @@ impl Walker {
         if !meta.is_dir() {
             return total;
         }
-        let Ok(entries) = fs::read_dir(path) else {
-            self.unreadable += 1;
-            return total;
+        let entries = match fs::read_dir(path) {
+            Ok(entries) => entries,
+            Err(err) => {
+                self.note(&err);
+                return total;
+            }
         };
         for entry in entries {
             match entry.and_then(|entry| Ok((entry.path(), entry.metadata()?))) {
                 Ok((child, child_meta)) => total += self.entry(&child, &child_meta),
-                Err(_) => self.unreadable += 1,
+                Err(err) => self.note(&err),
             }
         }
         total
+    }
+
+    /// Counts a failure unless the entry simply no longer exists, which happens while builds run.
+    fn note(&mut self, err: &io::Error) {
+        if err.kind() != io::ErrorKind::NotFound {
+            self.unreadable += 1;
+        }
     }
 
     #[cfg(unix)]
@@ -127,10 +141,11 @@ mod tests {
     }
 
     #[test]
-    fn missing_path_is_reported_as_unreadable() {
+    fn missing_path_measures_zero_without_a_warning() {
         let dir = tempfile::tempdir().unwrap();
         let mut walker = Walker::new();
         assert_eq!(walker.size(&dir.path().join("missing")), 0);
-        assert_eq!(walker.unreadable(), 1);
+        assert!(walker.children(&dir.path().join("missing")).is_empty());
+        assert_eq!(walker.unreadable(), 0);
     }
 }

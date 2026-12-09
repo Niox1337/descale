@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::env;
-use std::io::Write;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::thread;
 
@@ -85,13 +85,13 @@ pub fn run(dir: &Path) -> Result<(), Error> {
 
     let text = render::render(&report, true);
     let mut stdout = anstream::stdout().lock();
-    stdout
-        .write_all(text.as_bytes())
-        .and_then(|()| stdout.flush())
-        .map_err(|source| Error::Io {
+    match stdout.write_all(text.as_bytes()).and_then(|()| stdout.flush()) {
+        Err(source) if source.kind() != io::ErrorKind::BrokenPipe => Err(Error::Io {
             context: "failed to write the report".to_owned(),
             source,
-        })
+        }),
+        _ => Ok(()),
+    }
 }
 
 /// Resolves the build directories of all worktrees, a few at a time.
