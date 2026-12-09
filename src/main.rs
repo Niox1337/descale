@@ -1,5 +1,6 @@
 mod cli;
 mod error;
+mod worktree;
 
 use std::process::ExitCode;
 
