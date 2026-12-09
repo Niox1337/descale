@@ -2,26 +2,32 @@
 //!
 //! The JSON document has `"command": "cache why"` and `"schema": 1`. Each worktree lists the
 //! packages compiled more than once with their variants and one comparison per variant with the
-//! reference variant of its group, the largest one. Each difference of a comparison carries
+//! reference variant of its group, the newest one. Each comparison names its `primary_cause`, the
+//! cause its bytes are counted under in `advice`. Each difference of a comparison carries
 //! `field`, `old` (the value in the reference variant), `new` (the value in the other variant),
 //! `via` (the packages followed from the compared units to the units that differ, where
 //! `build_script_build` stands for a build script) and `cause`. The types of `old` and `new`
 //! depend on `field`:
 //!
-//! - `features`, `declared_features`: arrays of feature names, or the string Cargo wrote when it
-//!   cannot be parsed.
+//! - `features`, `dev_features`, `declared_features`: arrays of feature names, or the string
+//!   Cargo wrote when it cannot be parsed.
 //! - `rustflags`: arrays of strings.
-//! - `rustc`, `profile`, `build_override`, `target`, `path`, `config`: unsigned integer hashes.
+//! - `rustc`, `profile`, `earlier_profile`, `build_override`, `target`, `path`, `config`:
+//!   unsigned integer hashes.
 //! - `compile_kind`: an unsigned integer, `0` for the host and a hash for a `--target` platform.
+//! - `for_target`: the target triple of the `--target` build a host unit is compiled for, or null
+//!   for a build without `--target`.
 //! - `location`: profile directories as strings.
-//! - `rebuilt_dependency`: fingerprint numbers as unsigned integers, or null for a dependency
-//!   that is missing on one side. `name` holds the dependency.
+//! - `rebuilt_dependency`, `removed_dependency`: fingerprint numbers as unsigned integers, or null
+//!   on the side without such a dependency. `name` holds the dependency.
 //! - `dependencies`: how often the dependency in `name` appears, as unsigned integers.
 //! - `unknown`: null on both sides.
 //! - any other name: the raw values of an unknown fingerprint field, null where it is missing.
 //!
 //! `env_changes` of a comparison and `reruns` of a worktree hold environment values as strings,
-//! or null for an unset variable. Sizes are integers in bytes.
+//! or null for an unset variable. `other_sources` counts builds of other versions or sources of
+//! a package than its newest build, which are not part of `wasted_bytes`. Sizes are integers in
+//! bytes.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -30,11 +36,12 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 
 use super::diff::{
-    BUILD_SCRIPT, Cause, Comparison, Difference, EnvChange, Field, Findings, PackageFinding, Rerun, Unit, normalize,
+    BUILD_SCRIPT, Cause, Comparison, Difference, EnvChange, Field, Findings, OtherSource, PackageFinding, Rerun,
+    Unit, normalize,
 };
 use super::fingerprint::{Kind, parse_feature_list};
 use crate::render::Skipped;
-use crate::ui::{Styles, display_path, format_bytes, table};
+use crate::ui::{Styles, display_path, format_bytes};
 use crate::worktree::Worktree;
 
 /// Packages shown with their own block in each worktree.
@@ -49,11 +56,15 @@ const MAX_NAMES: usize = 4;
 const MAX_FEATURES: usize = 8;
 /// Build scripts listed as rerunning in one worktree.
 const MAX_RERUNS: usize = 5;
-/// Characters shown of a value of an unknown field.
+/// Characters shown of a value of an unknown field or of compiler flags.
 const MAX_VALUE_CHARS: usize = 60;
+/// Width text is wrapped to when the terminal width is unknown.
+const DEFAULT_WIDTH: usize = 100;
+/// Narrowest width text is wrapped to.
+const MIN_WIDTH: usize = 40;
 
 /// Start of the line that describes environment changes between build script runs.
-const ENV_PREFIX: &str = "Its build script reran in place";
+const ENV_PREFIX: &str = "Environment of its build script differs between copies";
 
 /// One analyzed worktree.
 #[derive(Debug)]
@@ -72,6 +83,15 @@ pub struct Why<'a> {
     pub skipped: &'a [Skipped],
     pub package: Option<&'a str>,
     pub home: Option<&'a Path>,
+}
+
+/// The width of the terminal from `COLUMNS`, or [`DEFAULT_WIDTH`].
+pub fn terminal_width() -> usize {
+    std::env::var("COLUMNS")
+        .ok()
+        .and_then(|value| value.trim().parse::<usize>().ok())
+        .unwrap_or(DEFAULT_WIDTH)
+        .max(MIN_WIDTH)
 }
 
 impl Why<'_> {
@@ -111,16 +131,31 @@ impl Why<'_> {
             .any(|entry| !entry.findings.packages.is_empty() || !entry.findings.reruns.is_empty())
     }
 
-    /// Packages and their wasted bytes per cause over all worktrees, largest waste first.
+    /// Whether any worktree has a unit of the requested package, true without a package filter.
+    pub fn package_found(&self) -> bool {
+        self.package.is_none() || self.entries.iter().any(|entry| entry.findings.package_found)
+    }
+
+    /// Packages per cause over all worktrees, largest waste first, with the bytes of the
+    /// comparisons whose primary cause it is. The bytes of all causes add up to the waste.
     fn advice(&self) -> BTreeMap<Cause, (Vec<String>, u64)> {
-        let mut findings: Vec<&PackageFinding> =
-            self.entries.iter().flat_map(|entry| &entry.findings.packages).collect();
-        findings.sort_by(|a, b| b.wasted.cmp(&a.wasted).then_with(|| a.name.cmp(&b.name)));
+        let mut findings: Vec<(&Entry, &PackageFinding)> = self
+            .entries
+            .iter()
+            .flat_map(|entry| entry.findings.packages.iter().map(move |finding| (entry, finding)))
+            .collect();
+        findings.sort_by(|a, b| b.1.wasted.cmp(&a.1.wasted).then_with(|| a.1.name.cmp(&b.1.name)));
         let mut advice: BTreeMap<Cause, (Vec<String>, u64)> = BTreeMap::new();
-        for finding in findings {
+        for (entry, finding) in findings {
             for cause in finding.causes() {
-                let (names, bytes) = advice.entry(cause).or_default();
-                *bytes += finding.wasted;
+                let (names, _) = advice.entry(cause).or_default();
+                if !names.contains(&finding.name) {
+                    names.push(finding.name.clone());
+                }
+            }
+            for comparison in &finding.comparisons {
+                let (names, bytes) = advice.entry(comparison.primary).or_default();
+                *bytes += entry.units[comparison.other].bytes;
                 if !names.contains(&finding.name) {
                     names.push(finding.name.clone());
                 }
@@ -134,8 +169,9 @@ impl Why<'_> {
     }
 }
 
-/// Renders the result as text. With `color` the output contains ANSI escape sequences.
-pub fn render(why: &Why<'_>, color: bool) -> String {
+/// Renders the result as text wrapped to `width` columns. With `color` the output contains ANSI
+/// escape sequences.
+pub fn render(why: &Why<'_>, color: bool, width: usize) -> String {
     let styles = Styles::new(color);
     let mut out = String::new();
     let _ = writeln!(out, "{}", headline(why, &styles));
@@ -155,39 +191,37 @@ pub fn render(why: &Why<'_>, color: bool) -> String {
         }
         let build_dir = display_path(&entry.build_dir, why.home);
         if entry.units.is_empty() {
-            let _ = writeln!(out, "  No compiled units in {build_dir}.");
+            let _ = writeln!(out, "  Nothing built yet in {build_dir}.");
             continue;
         }
         let findings = &entry.findings;
-        match why.package {
+        let line = match why.package {
             Some(package) if !findings.package_found => {
                 let _ = writeln!(out, "  No package named {package} in {build_dir}.");
                 continue;
             }
             Some(package) if findings.packages.is_empty() => {
-                let _ = writeln!(out, "  {package} is compiled once per mode in {build_dir}.");
+                format!("{package} has one build per target and mode in {build_dir}.")
             }
-            Some(package) => {
-                let _ = writeln!(out, "  {} of {package} in {build_dir} is not shared", format_bytes(findings.wasted));
-            }
+            Some(package) => format!("{} of {package} in {build_dir} is not shared", format_bytes(findings.wasted)),
             None if findings.packages.is_empty() => {
-                let _ = writeln!(out, "  Every package is compiled once per mode in {build_dir}.");
+                format!("Every package has one build per target and mode in {build_dir}.")
             }
-            None => {
-                let _ = writeln!(out, "  {} of {build_dir} is not shared", format_bytes(findings.wasted));
-            }
-        }
-        modes_line(&mut out, findings, why.package);
+            None => format!("{} of {build_dir} is not shared", format_bytes(findings.wasted)),
+        };
+        wrap_into(&mut out, &line, 2, 4, width);
+        modes_line(&mut out, findings, why.package, width);
+        other_sources_line(&mut out, &findings.other_sources, width);
         if findings.incomplete > 0 {
-            let _ = writeln!(
-                out,
-                "  {} incomplete, from an interrupted build or with an unreadable fingerprint, {}",
+            let line = format!(
+                "{} incomplete, from an interrupted build or with an unreadable fingerprint, {}",
                 plural(findings.incomplete, "unit looks", "units look"),
                 format_bytes(findings.incomplete_bytes)
             );
+            wrap_into(&mut out, &line, 2, 4, width);
         }
-        worktree_blocks(&mut out, entry, &styles);
-        rerun_lines(&mut out, &findings.reruns);
+        worktree_blocks(&mut out, entry, &styles, width);
+        rerun_lines(&mut out, &findings.reruns, width);
     }
 
     let advice = why.advice();
@@ -196,28 +230,48 @@ pub fn render(why: &Why<'_>, color: bool) -> String {
         for (cause, (names, bytes)) in &advice {
             let (title, suggestion) = cause_text(*cause);
             let size = if *bytes > 0 { format!(", {} not shared", format_bytes(*bytes)) } else { String::new() };
-            let _ = writeln!(out, "  {title} for {}{size}", name_list(names));
-            let _ = writeln!(out, "    {suggestion}");
+            wrap_into(&mut out, &format!("{title} for {}{size}", name_list(names)), 2, 4, width);
+            wrap_into(&mut out, suggestion, 4, 4, width);
         }
     }
     if !why.skipped.is_empty() {
         let _ = writeln!(out, "\n{}", styles.paint(styles.section, "Skipped"));
         for skipped in why.skipped {
-            let _ = writeln!(out, "  {}  {}", display_path(&skipped.path, why.home), skipped.reason);
+            let line = format!("{}  {}", display_path(&skipped.path, why.home), skipped.reason);
+            wrap_into(&mut out, &line, 2, 4, width);
         }
     }
     out
 }
 
+/// Appends `text` as lines of at most `width` columns, the first indented by `first` spaces and
+/// the others by `rest`. A word longer than a line stays whole.
+fn wrap_into(out: &mut String, text: &str, first: usize, rest: usize, width: usize) {
+    let mut line = " ".repeat(first);
+    let mut empty = true;
+    for word in text.split(' ').filter(|word| !word.is_empty()) {
+        if !empty && line.chars().count() + 1 + word.chars().count() > width {
+            let _ = writeln!(out, "{line}");
+            line = " ".repeat(rest);
+            empty = true;
+        }
+        if !empty {
+            line.push(' ');
+        }
+        line.push_str(word);
+        empty = false;
+    }
+    let _ = writeln!(out, "{line}");
+}
+
 fn headline(why: &Why<'_>, styles: &Styles) -> String {
-    let analyzed = why
-        .entries
-        .iter()
-        .filter(|entry| entry.shared_with.is_none())
-        .count();
-    let worktrees = plural(analyzed, "worktree", "worktrees");
+    let analyzed: Vec<&Entry> = why.entries.iter().filter(|entry| entry.shared_with.is_none()).collect();
+    let worktrees = plural(analyzed.len(), "worktree", "worktrees");
+    if analyzed.iter().all(|entry| entry.units.is_empty()) {
+        return styles.paint(styles.headline, &format!("Nothing built yet in {worktrees}"));
+    }
     if let Some(package) = why.package {
-        if !why.entries.iter().any(|entry| entry.findings.package_found) {
+        if !why.package_found() {
             let text = format!("No package named {package} in the build directories of {worktrees}");
             return styles.paint(styles.headline, &text);
         }
@@ -256,11 +310,12 @@ fn headline(why: &Why<'_>, styles: &Styles) -> String {
     styles.paint(styles.warn, &parts.join(", and "))
 }
 
-fn modes_line(out: &mut String, findings: &Findings, package: Option<&str>) {
-    if findings.modes.len() < 2 {
+fn modes_line(out: &mut String, findings: &Findings, package: Option<&str>, width: usize) {
+    let modes: Vec<(&String, &u64)> = findings.modes.iter().filter(|(_, bytes)| **bytes > 0).collect();
+    if modes.len() < 2 {
         return;
     }
-    let mut modes: Vec<(&&str, &u64)> = findings.modes.iter().collect();
+    let mut modes = modes;
     modes.sort_by(|a, b| b.1.cmp(a.1));
     let list: Vec<String> = modes
         .iter()
@@ -270,11 +325,28 @@ fn modes_line(out: &mut String, findings: &Findings, package: Option<&str>) {
         Some(package) => format!("Builds of {package} kept apart by design"),
         None => "Kept apart by design".to_owned(),
     };
-    let _ = writeln!(out, "  {subject}, each has its own builds: {}", list.join(", "));
+    wrap_into(out, &format!("{subject}, each has its own builds: {}", list.join(", ")), 2, 4, width);
 }
 
-fn rerun_lines(out: &mut String, reruns: &[Rerun]) {
-    let mut packages: Vec<(&str, Vec<String>)> = Vec::new();
+fn other_sources_line(out: &mut String, sources: &[OtherSource], width: usize) {
+    if sources.is_empty() {
+        return;
+    }
+    let units: usize = sources.iter().map(|source| source.units).sum();
+    let bytes: u64 = sources.iter().map(|source| source.bytes).sum();
+    let names: Vec<String> = sources.iter().map(|source| source.package.clone()).collect();
+    let line = format!(
+        "{} of other versions or sources of {} {} left over from earlier builds, {}, not counted above",
+        plural(units, "build", "builds"),
+        name_list(&names),
+        if units == 1 { "is" } else { "are" },
+        format_bytes(bytes)
+    );
+    wrap_into(out, &line, 2, 4, width);
+}
+
+fn rerun_lines(out: &mut String, reruns: &[Rerun], width: usize) {
+    let mut runs: Vec<(&str, &str, Vec<String>)> = Vec::new();
     for rerun in reruns {
         let change = format!(
             "{} was {}, now {}",
@@ -282,30 +354,33 @@ fn rerun_lines(out: &mut String, reruns: &[Rerun]) {
             env_text(rerun.recorded.as_deref()),
             env_text(rerun.current.as_deref())
         );
-        match packages.iter_mut().find(|(name, _)| *name == rerun.package) {
-            Some((_, changes)) => changes.push(change),
-            None => packages.push((&rerun.package, vec![change])),
+        match runs
+            .iter_mut()
+            .find(|(name, location, _)| *name == rerun.package && *location == rerun.location)
+        {
+            Some((_, _, changes)) => changes.push(change),
+            None => runs.push((&rerun.package, &rerun.location, vec![change])),
         }
     }
-    if packages.is_empty() {
+    if runs.is_empty() {
         return;
     }
     let _ = writeln!(out);
-    for (name, changes) in packages.iter().take(MAX_RERUNS) {
-        let _ = writeln!(
-            out,
-            "  The next cargo build in this shell reruns the build script of {name} ({})",
+    for (name, location, changes) in runs.iter().take(MAX_RERUNS) {
+        let line = format!(
+            "The next cargo build in this shell reruns the build script of {name} in {location} ({})",
             changes.join(", ")
         );
+        wrap_into(out, &line, 2, 4, width);
     }
-    if packages.len() > MAX_RERUNS {
-        let _ = writeln!(out, "  and {} more build scripts", packages.len() - MAX_RERUNS);
+    if runs.len() > MAX_RERUNS {
+        let _ = writeln!(out, "  and {} more build scripts", runs.len() - MAX_RERUNS);
     }
 }
 
 /// Writes one block per package. A package whose difference lines equal those of an earlier
 /// block is named in that block instead.
-fn worktree_blocks(out: &mut String, entry: &Entry, styles: &Styles) {
+fn worktree_blocks(out: &mut String, entry: &Entry, styles: &Styles, width: usize) {
     let mut shown: Vec<(&PackageFinding, Vec<String>, Vec<&PackageFinding>)> = Vec::new();
     let mut rest: Vec<&PackageFinding> = Vec::new();
     for finding in &entry.findings.packages {
@@ -320,7 +395,7 @@ fn worktree_blocks(out: &mut String, entry: &Entry, styles: &Styles) {
         }
     }
     for (finding, lines, followers) in &shown {
-        package_block(out, entry, finding, lines, followers, styles);
+        package_block(out, entry, finding, lines, followers, styles, width);
     }
     if !rest.is_empty() {
         let bytes: u64 = rest.iter().map(|finding| finding.wasted).sum();
@@ -333,6 +408,39 @@ fn worktree_blocks(out: &mut String, entry: &Entry, styles: &Styles) {
     }
 }
 
+/// Writes a table whose columns are each preceded by two spaces. Each column is a header, a
+/// flag for right alignment and its cells.
+fn columns_table(out: &mut String, columns: &[(&str, bool, Vec<String>)], indent: &str, styles: &Styles) {
+    let rows = columns.first().map_or(0, |column| column.2.len());
+    let widths: Vec<usize> = columns
+        .iter()
+        .map(|(header, _, cells)| cells.iter().chain(std::iter::once(&(*header).to_owned())).map(|cell| cell.chars().count()).max().unwrap_or(0))
+        .collect();
+    let line = |cell: &dyn Fn(usize) -> String| {
+        let mut line = String::from(indent);
+        for (index, (_, right, _)) in columns.iter().enumerate() {
+            let text = cell(index);
+            let padding = " ".repeat(widths[index] - text.chars().count());
+            line.push_str("  ");
+            if *right {
+                line.push_str(&padding);
+                line.push_str(&text);
+            } else if index + 1 == columns.len() {
+                line.push_str(&text);
+            } else {
+                line.push_str(&text);
+                line.push_str(&padding);
+            }
+        }
+        line
+    };
+    let header = line(&|index| columns[index].0.to_owned());
+    let _ = writeln!(out, "{}", styles.paint(styles.dim, &header));
+    for row in 0..rows {
+        let _ = writeln!(out, "{}", line(&|index| columns[index].2[row].clone()));
+    }
+}
+
 fn package_block(
     out: &mut String,
     entry: &Entry,
@@ -340,6 +448,7 @@ fn package_block(
     lines: &[String],
     followers: &[&PackageFinding],
     styles: &Styles,
+    width: usize,
 ) {
     let units = &entry.units;
     let is_script = |index: &usize| matches!(units[*index].kind(), Kind::BuildScript | Kind::BuildScriptRun);
@@ -349,36 +458,30 @@ fn package_block(
     } else {
         (primary, finding.variants.iter().copied().filter(is_script).collect())
     };
-    let heading = format!(
-        "{}  {}, {} not shared",
-        finding.name,
-        plural(rows.len(), "build", "builds"),
-        format_bytes(finding.wasted)
-    );
+    let mut targets: Vec<&str> = rows.iter().map(|&index| units[index].fingerprint.label.as_str()).collect();
+    targets.sort();
+    targets.dedup();
+    let builds = if targets.len() > 1 {
+        format!("{} of {} targets", plural(rows.len(), "build", "builds"), targets.len())
+    } else {
+        plural(rows.len(), "build", "builds")
+    };
+    let heading = format!("{}  {builds}, {} not shared", finding.name, format_bytes(finding.wasted));
     let _ = writeln!(out, "\n  {}", styles.paint(styles.headline, &heading));
 
     let shown = &rows[..rows.len().min(MAX_VARIANTS)];
+    let mut columns: Vec<(&str, bool, Vec<String>)> = Vec::new();
+    columns.push(("SIZE", true, shown.iter().map(|&index| format_bytes(units[index].bytes)).collect()));
+    if targets.len() > 1 {
+        let cells = shown.iter().map(|&index| target_name(&units[index].fingerprint.label)).collect();
+        columns.push(("TARGET", false, cells));
+    }
     let first_location = &units[shown[0]].location;
-    let mut rendered = String::new();
-    if shown.iter().all(|&index| units[index].location == *first_location) {
-        let cells: Vec<[String; 2]> = shown
-            .iter()
-            .map(|&index| [format_bytes(units[index].bytes), units[index].mode()])
-            .collect();
-        table(&mut rendered, &["SIZE", "MODE"], &cells, &[true, false], styles);
-    } else {
-        let cells: Vec<[String; 3]> = shown
-            .iter()
-            .map(|&index| {
-                let unit = &units[index];
-                [format_bytes(unit.bytes), unit.location.clone(), unit.mode()]
-            })
-            .collect();
-        table(&mut rendered, &["SIZE", "WHERE", "MODE"], &cells, &[true, false, false], styles);
+    if !shown.iter().all(|&index| units[index].location == *first_location) {
+        columns.push(("WHERE", false, shown.iter().map(|&index| units[index].location.clone()).collect()));
     }
-    for line in rendered.lines() {
-        let _ = writeln!(out, "  {line}");
-    }
+    columns.push(("MODE", false, shown.iter().map(|&index| units[index].mode()).collect()));
+    columns_table(out, &columns, "  ", styles);
     if rows.len() > MAX_VARIANTS {
         let _ = writeln!(out, "    and {} more", rows.len() - MAX_VARIANTS);
     }
@@ -400,23 +503,28 @@ fn package_block(
         lines.iter().partition(|line| !line.starts_with(ENV_PREFIX));
     let _ = writeln!(out, "    Differs in");
     for line in differences.iter().take(MAX_DIFFERENCES) {
-        let _ = writeln!(out, "      {line}");
+        wrap_into(out, line, 6, 8, width);
     }
     if differences.len() > MAX_DIFFERENCES {
         let _ = writeln!(out, "      and {} more", differences.len() - MAX_DIFFERENCES);
     }
     for line in env {
-        let _ = writeln!(out, "    {line}");
+        wrap_into(out, line, 4, 6, width);
     }
     if !followers.is_empty() {
         let names: Vec<String> = followers.iter().map(|follower| follower.name.clone()).collect();
         let bytes: u64 = followers.iter().map(|follower| follower.wasted).sum();
-        let _ = writeln!(
-            out,
-            "    Same differences for {}, {} not shared",
-            name_list(&names),
-            format_bytes(bytes)
-        );
+        let line = format!("Same differences for {}, {} not shared", name_list(&names), format_bytes(bytes));
+        wrap_into(out, &line, 4, 6, width);
+    }
+}
+
+/// The target a fingerprint label names, such as `lib` or `bin server`.
+fn target_name(label: &str) -> String {
+    match label.split_once('-') {
+        Some(("lib", _)) => "lib".to_owned(),
+        Some((kind, name)) => format!("{kind} {name}"),
+        None => label.to_owned(),
     }
 }
 
@@ -435,7 +543,10 @@ fn env_lines(changes: &[EnvChange]) -> Vec<String> {
             )
         })
         .collect();
-    vec![format!("{ENV_PREFIX} with different values, {}", list.join(", "))]
+    vec![format!(
+        "{ENV_PREFIX}, which alone does not make a copy: {}",
+        list.join(", ")
+    )]
 }
 
 /// Lines for the differences of one package. Differences that only differ in the dependency
@@ -446,7 +557,7 @@ fn difference_lines(differences: &[Difference]) -> Vec<String> {
         let difference = &in_display_order(difference);
         let groupable = !matches!(
             difference.field,
-            Field::RebuiltDependency(_) | Field::Dependencies(_)
+            Field::RebuiltDependency(_) | Field::RemovedDependency(_) | Field::Dependencies(_)
         );
         let (text, owner) = match owner(&difference.via) {
             Some(owner) if groupable => {
@@ -484,12 +595,16 @@ fn difference_lines(differences: &[Difference]) -> Vec<String> {
 }
 
 /// The difference with the shorter value first, so that the same pair of values reads the same
-/// whichever variant is the reference. Counts and directories keep their order.
+/// whichever variant is the reference. Counts, numbers and directories keep their order.
 fn in_display_order(difference: &Difference) -> Difference {
     let mut difference = difference.clone();
     if matches!(
         difference.field,
-        Field::RebuiltDependency(_) | Field::Dependencies(_) | Field::Location
+        Field::RebuiltDependency(_)
+            | Field::RemovedDependency(_)
+            | Field::Dependencies(_)
+            | Field::Location
+            | Field::ForTarget
     ) {
         return difference;
     }
@@ -510,6 +625,11 @@ pub fn describe(difference: &Difference) -> String {
     let (old, new) = (&difference.old, &difference.new);
     match &difference.field {
         Field::Features => format!("{}: {}", subject("features"), feature_change(old, new)),
+        Field::DevFeatures => format!(
+            "{}: {}, one copy is used only by tests, examples or benches",
+            subject("features"),
+            feature_change(old, new)
+        ),
         Field::DeclaredFeatures => format!("{}: {}", subject("declared features"), feature_change(old, new)),
         Field::Rustflags => {
             let name = if difference.kind == Kind::Doc { "RUSTDOCFLAGS" } else { "RUSTFLAGS" };
@@ -526,9 +646,19 @@ pub fn describe(difference: &Difference) -> String {
             "{}: opt-level, debug info, panic strategy or cargo rustc arguments differ",
             subject("profile settings")
         ),
+        Field::EarlierProfile => format!(
+            "{}: the older copy was built with other opt-level, debug info, panic strategy or cargo rustc arguments",
+            subject("profile settings")
+        ),
         Field::BuildOverride => format!(
             "{}: one copy is compiled with the build-override profile Cargo uses for build scripts and proc macros",
             subject("profile settings")
+        ),
+        Field::ForTarget => format!(
+            "{}: compiled for {} vs for {}",
+            subject("profile settings"),
+            target_build(old),
+            target_build(new)
         ),
         Field::Config => format!("{}: differ", subject("linker or -Zallow-features")),
         Field::Target => format!("{}: edition, crate type or source file changed", subject("target definition")),
@@ -541,6 +671,10 @@ pub fn describe(difference: &Difference) -> String {
         ),
         Field::RebuiltDependency(name) => format!(
             "{} was rebuilt in place after one of these builds",
+            dependency_name(name, &difference.via)
+        ),
+        Field::RemovedDependency(name) => format!(
+            "{} that one copy was built against no longer exists, that copy is left over",
             dependency_name(name, &difference.via)
         ),
         Field::Dependencies(name) => match (old.as_u64(), new.as_u64()) {
@@ -560,6 +694,13 @@ pub fn describe(difference: &Difference) -> String {
             Some(owner) => format!("{owner}: differs in an unknown way (hash differs)"),
             None => "differs in an unknown way (hash differs)".to_owned(),
         },
+    }
+}
+
+fn target_build(value: &Value) -> String {
+    match value.as_str() {
+        Some(triple) => format!("a --target {triple} build"),
+        None => "builds without --target".to_owned(),
     }
 }
 
@@ -626,10 +767,20 @@ fn flags(value: &Value) -> String {
                 .iter()
                 .map(|item| item.as_str().map_or_else(|| item.to_string(), str::to_owned))
                 .collect();
-            format!("\"{}\"", words.join(" "))
+            format!("\"{}\"", shorten(&words.join(" ")))
         }
         None if value.is_null() => "(none)".to_owned(),
         None => compact(value),
+    }
+}
+
+/// `text` cut to [`MAX_VALUE_CHARS`] characters, with `...` where it was cut.
+fn shorten(text: &str) -> String {
+    if text.chars().count() > MAX_VALUE_CHARS {
+        let short: String = text.chars().take(MAX_VALUE_CHARS).collect();
+        format!("{short}...")
+    } else {
+        text.to_owned()
     }
 }
 
@@ -648,15 +799,9 @@ fn env_text(value: Option<&str>) -> String {
 }
 
 fn compact(value: &Value) -> String {
-    let text = match value {
+    match value {
         Value::Null => "(missing)".to_owned(),
-        other => other.to_string(),
-    };
-    if text.chars().count() > MAX_VALUE_CHARS {
-        let short: String = text.chars().take(MAX_VALUE_CHARS).collect();
-        format!("{short}...")
-    } else {
-        text
+        other => shorten(&other.to_string()),
     }
 }
 
@@ -665,7 +810,11 @@ fn cause_text(cause: Cause) -> (&'static str, &'static str) {
     match cause {
         Cause::Features => (
             "Feature sets differ",
-            "Cargo unifies features over everything one invocation builds, so -p versus --workspace, --all-targets and dev-dependencies change them. Run cargo build, check, clippy, test and rust-analyzer with the same package selection and --all-targets choice, or enable the features where the dependency is declared so every selection agrees.",
+            "Cargo unifies features over everything one invocation builds, so -p versus --workspace, --all-targets and dev-dependencies change them. Run cargo build, check, clippy, test and rust-analyzer with the same package selection and --all-targets choice, or enable the features where the dependency is declared so every selection agrees. Do not do that for features only tests need, such as tokio test-util from dev-dependencies, as normal builds would then ship test code.",
+        ),
+        Cause::DevFeatures => (
+            "Features differ because only tests, examples or benches enable them",
+            "Dev-dependencies of tests, examples and benches enable these features, so cargo test and cargo build need different copies. Enabling them in normal dependencies would ship test code such as tokio test-util in every build. Keep these copies, or pass --all-targets to every invocation if one copy matters more.",
         ),
         Cause::Rustflags => (
             "RUSTFLAGS differ",
@@ -676,12 +825,16 @@ fn cause_text(cause: Cause) -> (&'static str, &'static str) {
             "Use one toolchain for the terminal, the editor and scripts, pinned in rust-toolchain.toml, or give the other toolchain its own target directory.",
         ),
         Cause::Platform => (
-            "Some builds pass --target and some do not",
-            "--target with the host triple still builds a separate copy. Set build.target in .cargo/config.toml so every tool agrees, or leave it out everywhere.",
+            "Some builds pass --target with the host triple and some do not",
+            "Cargo compiles build scripts, proc macros and their dependencies again for a build with --target, and --target with the host triple still builds a separate copy of everything. Set build.target in .cargo/config.toml so every tool agrees, or leave it out everywhere.",
         ),
         Cause::Profile => (
             "Profile settings differ",
-            "Compare [profile] sections such as profile.test, CARGO_PROFILE_* environment variables and cargo rustc arguments between the invocations. Passing --target also changes the profile of build scripts.",
+            "Compare [profile] sections such as profile.test, CARGO_PROFILE_* environment variables and cargo rustc arguments between the invocations.",
+        ),
+        Cause::EarlierProfile => (
+            "Older copies were built with other profile settings",
+            "If [profile] sections or CARGO_PROFILE_* variables changed since, the older copies are left over. cargo clean -p <package> removes every build of that package and the next build recompiles the current one. If both settings are still in use, use the same settings for every invocation.",
         ),
         Cause::BuildOverride => (
             "Crates are compiled once more for build scripts and proc macros",
@@ -692,8 +845,12 @@ fn cause_text(cause: Cause) -> (&'static str, &'static str) {
             "Keep target.<triple>.linker and -Zallow-features the same for every invocation.",
         ),
         Cause::Source => (
-            "Builds of another version or of a changed manifest are left over",
-            "Cargo keeps old builds after Cargo.lock or a manifest changes. Run descale cache sweep to remove builds no worktree uses any more.",
+            "Copies were built against another version or source of a dependency",
+            "Cargo keeps the builds of every package built against an earlier version after Cargo.lock or a manifest changes. cargo clean -p <package> removes every build of that package and the next build recompiles the current one.",
+        ),
+        Cause::LeftOver => (
+            "Copies are left over after a dependency they were built against was removed",
+            "No build can use these copies again. cargo clean -p <package> removes every build of that package and the next build recompiles the current one.",
         ),
         Cause::SeparateDirectory => (
             "The same build is kept in two profile directories",
@@ -703,13 +860,17 @@ fn cause_text(cause: Cause) -> (&'static str, &'static str) {
             "A dependency was rebuilt in place",
             "These builds are out of date and the next build that uses them recompiles. A build script that reruns because an environment variable or file differs between tools is the usual reason.",
         ),
+        Cause::DependencyList => (
+            "The dependency list differs",
+            "One copy uses a dependency the other does not, usually an optional dependency that a feature enables or a dependency for another platform. Align the package selection and features between invocations.",
+        ),
         Cause::Unknown => (
-            "The hash differs for a reason the fingerprints do not record",
-            "Cargo also hashes values these files do not record, such as the package version, RUSTC_WORKSPACE_WRAPPER and __CARGO_DEFAULT_LIB_METADATA. Run descale cache sweep to remove builds no worktree uses any more.",
+            "The hash differs in a way descale cannot explain",
+            "Cargo also hashes values the fingerprints do not record, such as the package version, RUSTC_WORKSPACE_WRAPPER and __CARGO_DEFAULT_LIB_METADATA. Compare how the invocations are started.",
         ),
         Cause::Environment => (
             "Build scripts saw other environment values than this shell has",
-            "A build script that reruns makes everything depending on it recompile. Run every tool with the same values, export them in your shell profile, and pass them to rust-analyzer through rust-analyzer.cargo.extraEnv.",
+            "A build script that reruns makes everything depending on it recompile. Run every tool with the same values, set them in the [env] table of .cargo/config.toml or export them in your shell profile, and pass them to rust-analyzer through rust-analyzer.cargo.extraEnv.",
         ),
     }
 }
@@ -753,11 +914,17 @@ pub fn to_json(why: &Why<'_>) -> String {
                 .map(|rerun| {
                     json!({
                         "package": rerun.package,
+                        "location": rerun.location,
                         "variable": rerun.var,
                         "recorded": rerun.recorded,
                         "current": rerun.current,
                     })
                 })
+                .collect();
+            let other_sources: Vec<Value> = findings
+                .other_sources
+                .iter()
+                .map(|source| json!({"package": source.package, "units": source.units, "bytes": source.bytes}))
                 .collect();
             json!({
                 "path": entry.worktree.path.display().to_string(),
@@ -771,6 +938,7 @@ pub fn to_json(why: &Why<'_>) -> String {
                 "bytes_by_mode": findings.modes,
                 "incomplete_units": findings.incomplete,
                 "incomplete_bytes": findings.incomplete_bytes,
+                "other_sources": other_sources,
                 "reruns": reruns,
                 "packages": packages,
             })
@@ -841,7 +1009,9 @@ fn comparison_json(units: &[Unit], comparison: &Comparison) -> Value {
         .iter()
         .map(|difference| {
             let name = match &difference.field {
-                Field::RebuiltDependency(name) | Field::Dependencies(name) => Some(name.clone()),
+                Field::RebuiltDependency(name) | Field::RemovedDependency(name) | Field::Dependencies(name) => {
+                    Some(name.clone())
+                }
                 _ => None,
             };
             json!({
@@ -863,6 +1033,7 @@ fn comparison_json(units: &[Unit], comparison: &Comparison) -> Value {
     json!({
         "reference": variant_json(&units[comparison.reference]),
         "variant": variant_json(&units[comparison.other]),
+        "primary_cause": comparison.primary.key(),
         "differences": differences,
         "env_changes": env,
     })
@@ -871,7 +1042,7 @@ fn comparison_json(units: &[Unit], comparison: &Comparison) -> Value {
 /// Feature lists become arrays, every other value is kept as Cargo wrote it.
 fn json_value(field: &Field, value: &Value) -> Value {
     match field {
-        Field::Features | Field::DeclaredFeatures => value
+        Field::Features | Field::DevFeatures | Field::DeclaredFeatures => value
             .as_str()
             .and_then(parse_feature_list)
             .map_or_else(|| value.clone(), Value::from),
@@ -885,15 +1056,15 @@ mod tests {
 
     use serde_json::{Value, json};
 
-    use super::{Entry, Why, describe, render, to_json};
-    use crate::why::diff::tests::{unset, workspace};
+    use super::{Entry, Why, describe, render, to_json, wrap_into};
+    use crate::why::diff::tests::{scope, unset, workspace};
     use crate::why::diff::{Difference, Field, analyze};
     use crate::why::fingerprint::Kind;
     use crate::worktree::Worktree;
 
     fn entry() -> Entry {
         let units = workspace();
-        let findings = analyze(&units, None, &unset);
+        let findings = analyze(&units, &scope(None, &unset));
         Entry {
             worktree: Worktree {
                 path: PathBuf::from("/w/app"),
@@ -920,6 +1091,11 @@ mod tests {
         }
     }
 
+    fn text(entries: &[Entry]) -> String {
+        let why = Why { entries, skipped: &[], package: None, home: None };
+        render(&why, false, 200)
+    }
+
     #[test]
     fn describes_differences_in_plain_words() {
         let features = difference(
@@ -932,6 +1108,9 @@ mod tests {
         assert_eq!(describe(&features), "features of dep: +x -default");
         let flags = difference(Field::Rustflags, json!(["-C", "target-cpu=native"]), json!([]), &[], Kind::Doc);
         assert_eq!(describe(&flags), "RUSTDOCFLAGS: \"-C target-cpu=native\" vs (none)");
+        let long: Vec<String> = (0..30).map(|n| format!("-Cflag{n}")).collect();
+        let flags = difference(Field::Rustflags, json!(long), json!([]), &[], Kind::Normal);
+        assert!(describe(&flags).len() < 100, "{}", describe(&flags));
         let unknown = difference(Field::Unknown, Value::Null, Value::Null, &[], Kind::Normal);
         assert_eq!(describe(&unknown), "differs in an unknown way (hash differs)");
     }
@@ -950,18 +1129,41 @@ mod tests {
     }
 
     #[test]
-    fn text_leads_with_the_headline_and_prints_each_suggestion_once() {
-        let entries = [entry()];
-        let why = Why { entries: &entries, skipped: &[], package: None, home: None };
-        let text = render(&why, false);
+    fn wraps_long_lines_at_word_boundaries() {
+        let mut out = String::new();
+        wrap_into(&mut out, "one two three four five six", 2, 4, 14);
+        assert_eq!(out, "  one two\n    three four\n    five six\n");
+    }
+
+    #[test]
+    fn text_leads_with_the_headline_and_counts_each_byte_under_one_cause() {
+        let text = text(&[entry()]);
         assert!(text.starts_with("2 packages are compiled more than once in 1 worktree, 580 B of builds are not shared\n"), "{text}");
         assert!(text.contains("\n  dep  3 builds, 500 B not shared\n"), "{text}");
         assert!(text.contains("      features: +y\n"), "{text}");
         assert!(text.contains("RUSTFLAGS: (none) vs \"--cfg foo\""), "{text}");
         assert!(text.contains("features of dep: +y"), "{text}");
-        assert!(!text.contains("WHERE") && !text.contains("615fedeec1e9b43b"), "{text}");
-        assert_eq!(text.matches("Feature sets differ for dep and a, 580 B not shared").count(), 1, "{text}");
-        assert_eq!(text.matches("RUSTFLAGS differ for dep, 500 B not shared\n").count(), 1, "{text}");
+        assert!(!text.contains("WHERE") && !text.contains("TARGET") && !text.contains("615fedeec1e9b43b"), "{text}");
+        assert_eq!(text.matches("Feature sets differ for dep and a, 380 B not shared").count(), 1, "{text}");
+        assert_eq!(text.matches("RUSTFLAGS differ for dep, 200 B not shared\n").count(), 1, "{text}");
+    }
+
+    #[test]
+    fn counts_builds_per_target() {
+        let mut units = workspace();
+        units.truncate(2);
+        let mut bins = workspace();
+        bins.truncate(2);
+        for unit in &mut bins {
+            unit.fingerprint.label = "bin-server".to_owned();
+        }
+        units.extend(bins);
+        let mut entry = entry();
+        entry.findings = analyze(&units, &scope(None, &unset));
+        entry.units = units;
+        let text = text(&[entry]);
+        assert!(text.contains("\n  dep  4 builds of 2 targets"), "{text}");
+        assert!(text.contains("TARGET") && text.contains("bin server"), "{text}");
     }
 
     #[test]
@@ -975,23 +1177,20 @@ mod tests {
         }
         units.extend(same);
         let mut entry = entry();
-        entry.findings = analyze(&units, None, &unset);
+        entry.findings = analyze(&units, &scope(None, &unset));
         entry.units = units;
-        let entries = [entry];
-        let why = Why { entries: &entries, skipped: &[], package: None, home: None };
-        let text = render(&why, false);
+        let text = text(&[entry]);
         assert!(text.contains("\n  same  2 builds"), "{text}");
         assert!(!text.contains("Same differences for"), "{text}");
     }
 
     #[test]
-    fn says_when_the_package_does_not_exist() {
+    fn says_when_nothing_is_built() {
         let mut entry = entry();
-        entry.findings = analyze(&entry.units, Some("nothing"), &unset);
-        let entries = [entry];
-        let why = Why { entries: &entries, skipped: &[], package: Some("nothing"), home: None };
-        let text = render(&why, false);
-        assert!(text.starts_with("No package named nothing in the build directories of 1 worktree\n"), "{text}");
+        entry.units.clear();
+        entry.findings = analyze(&[], &scope(None, &unset));
+        let text = text(&[entry]);
+        assert!(text.starts_with("Nothing built yet in 1 worktree\n"), "{text}");
     }
 
     #[test]
@@ -1008,8 +1207,11 @@ mod tests {
         let comparison = &dep["comparisons"][0];
         assert_eq!(comparison["reference"]["hash"], "615fedeec1e9b43b");
         assert_eq!(comparison["variant"]["hash"], "48b6a0766b8afa1c");
+        assert_eq!(comparison["primary_cause"], "features");
         assert_eq!(comparison["differences"][0]["field"], "features");
         assert_eq!(comparison["differences"][0]["new"], json!(["default", "std", "x", "y"]));
-        assert_eq!(document["advice"][0]["cause"], "features");
+        let advice = document["advice"].as_array().unwrap();
+        let total: u64 = advice.iter().map(|item| item["wasted_bytes"].as_u64().unwrap()).sum();
+        assert_eq!(total, 580);
     }
 }

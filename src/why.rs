@@ -8,9 +8,11 @@
 //! [`fingerprint`] for the fields that are read.
 
 mod diff;
+mod env;
 mod fingerprint;
 mod output;
 
+use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::thread;
@@ -24,7 +26,7 @@ use crate::render::Skipped;
 use crate::report::home_directory;
 use crate::worktree::{self, Worktree};
 
-use diff::{Findings, Unit};
+use diff::{Findings, Scope, Unit};
 use output::{Entry, Why};
 
 /// Number of `cargo metadata` processes that run at the same time.
@@ -42,6 +44,7 @@ pub fn run(ctx: &Context, package: Option<&str>) -> Result<Outcome, Error> {
         Err(other) => return Err(other),
     };
 
+    let host = cargo_dirs::host_triple(&ctx.dir).ok();
     let mut walker = Walker::new();
     let mut owners: Vec<(PathBuf, usize)> = Vec::new();
     let mut entries: Vec<Entry> = Vec::new();
@@ -66,7 +69,15 @@ pub fn run(ctx: &Context, package: Option<&str>) -> Result<Outcome, Error> {
             owners.push((canonical, entries.len()));
             let mut units = collect_units(&dirs.build, &mut walker);
             diff::settle_actions(&mut units);
-            let findings = diff::analyze(&units, package, &|var| std::env::var(var).ok());
+            let start = if ctx.dir.starts_with(&worktree.path) { &ctx.dir } else { &worktree.path };
+            let config = env::ConfigEnv::load(start);
+            let lookup = |var: &str| config.value(var, std::env::var(var).ok());
+            let scope = Scope {
+                package,
+                host: host.as_deref(),
+                env: &lookup,
+            };
+            let findings = diff::analyze(&units, &scope);
             (units, findings)
         } else {
             (Vec::new(), Findings::default())
@@ -82,7 +93,10 @@ pub fn run(ctx: &Context, package: Option<&str>) -> Result<Outcome, Error> {
 
     if entries.is_empty() {
         let reason = skipped.first().map_or_else(|| "no worktree found".to_owned(), |skipped| skipped.reason.clone());
-        return Err(Error::Cargo(format!("nothing to analyze, {reason}")));
+        return Err(Error::Io {
+            context: "nothing to analyze".to_owned(),
+            source: io::Error::new(io::ErrorKind::NotFound, reason),
+        });
     }
 
     let home = home_directory();
@@ -92,13 +106,30 @@ pub fn run(ctx: &Context, package: Option<&str>) -> Result<Outcome, Error> {
         package,
         home: home.as_deref(),
     };
+    if let Some(package) = package {
+        let any_units = entries.iter().any(|entry| !entry.units.is_empty());
+        if any_units && !why.package_found() {
+            return Err(Error::Io {
+                context: format!("no package named {package}"),
+                source: io::Error::new(
+                    io::ErrorKind::NotFound,
+                    format!("it is not in the build directories of {}", worktree_count(&entries)),
+                ),
+            });
+        }
+    }
     let text = if ctx.json {
         output::to_json(&why)
     } else {
-        output::render(&why, true)
+        output::render(&why, true, output::terminal_width())
     };
     crate::ui::print(&text)?;
     Ok(if why.has_findings() { Outcome::Findings } else { Outcome::Clean })
+}
+
+fn worktree_count(entries: &[Entry]) -> String {
+    let count = entries.iter().filter(|entry| entry.shared_with.is_none()).count();
+    format!("{count} {}", if count == 1 { "worktree" } else { "worktrees" })
 }
 
 /// The Cargo workspace containing `dir` as the only worktree, for directories outside a git
@@ -166,7 +197,7 @@ fn read_all(units: &[(layout::UnitKey, Vec<PathBuf>)]) -> Vec<Option<fingerprint
             .map(|part| {
                 let handle = scope.spawn(move || {
                     part.iter()
-                        .map(|(_, paths)| fingerprint::read_unit(paths))
+                        .map(|(key, paths)| fingerprint::read_unit(paths, &key.hash))
                         .collect::<Vec<_>>()
                 });
                 (part.len(), handle)

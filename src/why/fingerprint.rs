@@ -22,8 +22,9 @@
 //! - `rustflags`: the extra compiler flags as an array of strings, `RUSTDOCFLAGS` for doc units.
 //! - `config`: hash of the linker and allowed unstable features.
 //! - `compile_kind`: `0` for the host, otherwise a hash of the `--target` platform.
-//! - `deps`: one array per dependency whose second element is the dependency's name and whose
-//!   last element is its fingerprint number.
+//! - `deps`: one array per dependency whose first element is a hash of the dependency's package
+//!   id, whose second element is the dependency's name and whose last element is its fingerprint
+//!   number.
 //! - `local`: only its `RerunIfEnvChanged` entries, each with the `var` a build script tracks
 //!   and the `val` Cargo saw when the build script last ran. Cargo also lists these variables in
 //!   the build script output, `run/stdout` in layout v2 and `build/<package>-<hash>/output` in
@@ -32,12 +33,15 @@
 //! Every other top-level field is compared verbatim and reported by its name. A document that is
 //! missing or cannot be parsed makes the unit differ in an unknown way. Dep-info files (`*.d`)
 //! next to the artifacts are read only to recognize units compiled by clippy, whose dep-info
-//! lists the `CLIPPY_ARGS` environment variable. A library unit with a dynamic library among its
-//! artifacts counts as a proc macro.
+//! lists the `CLIPPY_ARGS` environment variable. A library unit counts as a proc macro when its only
+//! library artifact is a dynamic library named after the unit hash, as Cargo names proc macros.
+//! A `cdylib` or `dylib` also produces an `rlib` or a dynamic library without the hash. The
+//! modification time of the document tells which of several units was built last.
 
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use serde_json::{Map, Value};
 
@@ -112,6 +116,18 @@ pub struct Fingerprint {
     pub fields: Option<Map<String, Value>>,
     /// Fingerprint number other units use to refer to this one.
     pub number: Option<u64>,
+    /// When the document was last written.
+    pub modified: Option<SystemTime>,
+}
+
+/// One entry of the `deps` field of a fingerprint.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Dependency {
+    pub name: String,
+    /// Fingerprint number of the unit depended on.
+    pub number: Option<u64>,
+    /// Hash of the package id, which differs between versions and sources of a package.
+    pub package: Option<u64>,
 }
 
 impl Fingerprint {
@@ -127,6 +143,7 @@ impl Fingerprint {
             label: label.to_owned(),
             fields,
             number: number.and_then(decode_number),
+            modified: None,
         }
     }
 
@@ -139,8 +156,8 @@ impl Fingerprint {
     }
 
     /// Name and fingerprint number of each dependency, sorted.
-    pub fn deps(&self) -> Vec<(String, Option<u64>)> {
-        let mut deps: Vec<(String, Option<u64>)> = self
+    pub fn deps(&self) -> Vec<Dependency> {
+        let mut deps: Vec<Dependency> = self
             .field("deps")
             .and_then(Value::as_array)
             .map(|entries| {
@@ -150,7 +167,12 @@ impl Fingerprint {
                     .filter_map(|entry| {
                         let name = entry.iter().find_map(Value::as_str)?;
                         let number = entry.last().and_then(Value::as_u64);
-                        Some((name.to_owned(), number))
+                        let package = entry.first().and_then(Value::as_u64);
+                        Some(Dependency {
+                            name: name.to_owned(),
+                            number,
+                            package,
+                        })
                     })
                     .collect()
             })
@@ -218,9 +240,10 @@ pub struct UnitFiles {
     pub proc_macro: bool,
 }
 
-/// Reads the fingerprint and recognizes the action of a unit from the paths the layout scanner
-/// attributed to it. Returns nothing for a unit without a fingerprint directory.
-pub fn read_unit(paths: &[PathBuf]) -> Option<UnitFiles> {
+/// Reads the fingerprint and recognizes the action of the unit with hash `hash` from the paths
+/// the layout scanner attributed to it. Returns nothing for a unit without a fingerprint
+/// directory.
+pub fn read_unit(paths: &[PathBuf], hash: &str) -> Option<UnitFiles> {
     let mut fingerprint_dir = None;
     let mut artifacts = Vec::new();
     for path in paths {
@@ -241,11 +264,19 @@ pub fn read_unit(paths: &[PathBuf]) -> Option<UnitFiles> {
     }
     let fingerprint = read_fingerprint(&fingerprint_dir?)?;
     let action = recognize_action(fingerprint.kind(), &artifacts);
+    let extension_is = |path: &PathBuf, names: &[&str]| {
+        path.extension()
+            .is_some_and(|ext| names.iter().any(|name| ext == *name))
+    };
+    let suffix = format!("-{hash}");
     let proc_macro = fingerprint.kind() == Kind::Normal
         && fingerprint.label.starts_with("lib-")
+        && !artifacts.iter().any(|path| extension_is(path, &["rlib", "rmeta"]))
         && artifacts.iter().any(|path| {
-            path.extension()
-                .is_some_and(|ext| ext == "dylib" || ext == "so" || ext == "dll")
+            extension_is(path, &["dylib", "so", "dll"])
+                && path
+                    .file_stem()
+                    .is_some_and(|stem| stem.to_string_lossy().ends_with(&suffix))
         });
     Some(UnitFiles {
         fingerprint,
@@ -264,7 +295,9 @@ fn read_fingerprint(dir: &Path) -> Option<Fingerprint> {
     let label = document.file_stem()?.to_string_lossy().into_owned();
     let json = read_limited(&document);
     let number = read_limited(&dir.join(&label));
-    Some(Fingerprint::from_text(&label, json.as_deref(), number.as_deref()))
+    let mut fingerprint = Fingerprint::from_text(&label, json.as_deref(), number.as_deref());
+    fingerprint.modified = fs::metadata(&document).and_then(|meta| meta.modified()).ok();
+    Some(fingerprint)
 }
 
 fn recognize_action(kind: Kind, artifacts: &[PathBuf]) -> Action {
@@ -314,7 +347,7 @@ fn read_limited(path: &Path) -> Option<String> {
 mod tests {
     use std::fs;
 
-    use super::{Action, Fingerprint, Kind, decode_number, parse_feature_list, read_unit};
+    use super::{Action, Dependency, Fingerprint, Kind, decode_number, parse_feature_list, read_unit};
 
     /// A build script run document written by Cargo 1.100.
     const RUN: &str = r#"{"rustc":13383937098559836816,"features":"","declared_features":"","target":0,"profile":0,"path":0,"deps":[[12291222773058448422,"build_script_build",false,6389461414162983365]],"local":[{"RerunIfChanged":{"output":"debug/build/dep/48cea5fa89aa8873/run/stdout","paths":["build.rs"]}},{"RerunIfEnvChanged":{"var":"DEP_MODE","val":"1"}},{"RerunIfEnvChanged":{"var":"CC","val":null}}],"rustflags":[],"config":0,"compile_kind":0}"#;
@@ -333,7 +366,11 @@ mod tests {
         assert_eq!(fingerprint.kind(), Kind::BuildScriptRun);
         assert_eq!(
             fingerprint.deps(),
-            [("build_script_build".to_owned(), Some(6_389_461_414_162_983_365))]
+            [Dependency {
+                name: "build_script_build".to_owned(),
+                number: Some(6_389_461_414_162_983_365),
+                package: Some(12_291_222_773_058_448_422),
+            }]
         );
         assert_eq!(
             fingerprint.tracked_env(),
@@ -347,7 +384,8 @@ mod tests {
         assert!(broken.fields.is_none() && broken.number.is_none());
         assert!(broken.deps().is_empty() && broken.tracked_env().is_empty());
         let odd = Fingerprint::from_text("lib-x", Some(r#"{"deps":[5,[],["only"],[1,2]],"local":{}}"#), None);
-        assert_eq!(odd.deps(), [("only".to_owned(), None)]);
+        let names: Vec<String> = odd.deps().into_iter().map(|dep| dep.name).collect();
+        assert_eq!(names, ["only"]);
         assert!(odd.tracked_env().is_empty());
         let array = Fingerprint::from_text("lib-x", Some("[1,2]"), None);
         assert!(array.fields.is_none());
@@ -395,19 +433,44 @@ mod tests {
         write("legacy/deps/liba-3.rlib", "");
         write("legacy/deps/a-3.d", "a: src/lib.rs\n");
 
-        let check = read_unit(&[root.join("v2/check")]).unwrap();
+        let check = read_unit(&[root.join("v2/check")], "1").unwrap();
         assert_eq!(check.action, Action::Check);
         assert_eq!(check.fingerprint.label, "lib-a");
         assert_eq!(check.fingerprint.number, Some(18_137_998_140_886_564_608));
-        assert_eq!(read_unit(&[root.join("v2/clippy")]).unwrap().action, Action::Clippy);
+        assert!(check.fingerprint.modified.is_some());
+        assert_eq!(read_unit(&[root.join("v2/clippy")], "2").unwrap().action, Action::Clippy);
         let legacy = read_unit(&[
             root.join("legacy/.fingerprint/a-3"),
             root.join("legacy/deps/liba-3.rlib"),
             root.join("legacy/deps/a-3.d"),
-        ])
+        ], "3")
         .unwrap();
         assert_eq!(legacy.action, Action::Build);
         assert!(!legacy.proc_macro);
-        assert!(read_unit(&[root.join("legacy/deps/liba-3.rlib")]).is_none());
+        assert!(read_unit(&[root.join("legacy/deps/liba-3.rlib")], "3").is_none());
+    }
+
+    #[test]
+    fn tells_proc_macros_from_cdylibs() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let write = |relative: &str| {
+            let path = root.join(relative);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, "{}").unwrap();
+        };
+        let hash = "9cc4abf82aa4e72a";
+        write("m/fingerprint/lib-m.json");
+        write(&format!("m/out/libm-{hash}.dylib"));
+        write(&format!("m/out/m-{hash}.d"));
+        write("c/fingerprint/lib-c.json");
+        write("c/out/libc.dylib");
+        write(&format!("c/out/c-{hash}.d"));
+        write("d/fingerprint/lib-d.json");
+        write(&format!("d/out/libd-{hash}.dylib"));
+        write(&format!("d/out/libd-{hash}.rlib"));
+        assert!(read_unit(&[root.join("m")], hash).unwrap().proc_macro);
+        assert!(!read_unit(&[root.join("c")], hash).unwrap().proc_macro);
+        assert!(!read_unit(&[root.join("d")], hash).unwrap().proc_macro);
     }
 }
