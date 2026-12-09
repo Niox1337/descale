@@ -182,47 +182,55 @@ fn parse_packages(json: &[u8]) -> Result<Packages, Error> {
     Ok(result)
 }
 
-/// Asks Cargo for the resolved dependency graph of the workspace that contains `dir`.
+/// Runs a Cargo subcommand that reads the dependency graph of the workspace containing `dir`.
 ///
-/// With `platform`, dependencies that do not apply to that target triple are left out.
-/// `--locked` makes Cargo fail instead of creating or updating `Cargo.lock`. The offline
-/// attempt comes first, the network is only used when it fails for another reason.
-pub fn resolve_graph(dir: &Path, platform: Option<&str>) -> Result<Value, Error> {
-    let attempt = |offline: bool| -> Result<Value, String> {
-        let mut command = Command::new("cargo");
-        command
-            .current_dir(dir)
-            .env("RUSTUP_AUTO_INSTALL", "0")
-            .args(["metadata", "--format-version", "1", "--locked"]);
-        if offline {
-            command.arg("--offline");
-        }
-        if let Some(platform) = platform {
-            command.args(["--filter-platform", platform]);
-        }
-        let output = command.output().map_err(|err| format!("failed to run cargo: {err}"))?;
-        if !output.status.success() {
-            return Err(error_message(&output.stderr));
-        }
-        serde_json::from_slice(&output.stdout)
-            .map_err(|err| format!("unreadable cargo metadata output: {err}"))
-    };
-    let lock_problem = |message: &str| message.contains("--locked");
-    let message = match attempt(true) {
-        Ok(value) => return Ok(value),
-        Err(message) if lock_problem(&message) => message,
-        Err(_) => match attempt(false) {
-            Ok(value) => return Ok(value),
-            Err(message) => message,
-        },
-    };
-    if lock_problem(&message) {
+/// `--locked` makes Cargo fail instead of creating or updating `Cargo.lock` and `--offline`
+/// keeps it from touching the network, so a missing download fails fast.
+fn locked_offline(dir: &Path, args: &[&str]) -> Result<Vec<u8>, Error> {
+    let output = Command::new("cargo")
+        .current_dir(dir)
+        .env("RUSTUP_AUTO_INSTALL", "0")
+        .args(args)
+        .args(["--locked", "--offline"])
+        .output()
+        .map_err(|source| Error::Io {
+            context: "failed to run cargo".to_owned(),
+            source,
+        })?;
+    if output.status.success() {
+        return Ok(output.stdout);
+    }
+    let message = error_message(&output.stderr);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    if message.contains("--locked") {
         return Err(Error::Cargo(
             "Cargo.lock is missing or out of date, and descale never writes it. Run `cargo check` to update it, then try again"
                 .to_owned(),
         ));
     }
+    if stderr.contains("offline") {
+        return Err(Error::Cargo(format!(
+            "{message}. descale does not use the network, run `cargo fetch` while online, then try again"
+        )));
+    }
     Err(Error::Cargo(message))
+}
+
+/// Asks Cargo for the resolved dependency graph of the workspace that contains `dir`,
+/// for every platform. See [`locked_offline`] for the flags.
+pub fn resolve_graph(dir: &Path) -> Result<Value, Error> {
+    let output = locked_offline(dir, &["metadata", "--format-version", "1"])?;
+    serde_json::from_slice(&output).map_err(|err| Error::Cargo(format!("unreadable cargo metadata output: {err}")))
+}
+
+/// Runs `cargo tree --workspace --prefix depth` with `edges` such as `normal,build` and the
+/// `format` string. Without `target` Cargo picks the platform from its configuration.
+pub fn tree(dir: &Path, edges: &str, format: &str, target: Option<&str>) -> Result<String, Error> {
+    let mut args = vec!["tree", "--workspace", "--prefix", "depth", "-e", edges, "--format", format];
+    if let Some(target) = target {
+        args.extend(["--target", target]);
+    }
+    locked_offline(dir, &args).map(|output| String::from_utf8_lossy(&output).into_owned())
 }
 
 /// The target triple of the host, as reported by the compiler that Cargo uses in `dir`.
@@ -237,22 +245,29 @@ pub fn host_triple(dir: &Path) -> Result<String, Error> {
             context: "failed to run rustc".to_owned(),
             source,
         })?;
+    if !output.status.success() {
+        return Err(Error::Rustc(error_message(&output.stderr)));
+    }
     String::from_utf8_lossy(&output.stdout)
         .lines()
         .find_map(|line| line.strip_prefix("host: "))
         .map(|host| host.trim().to_owned())
-        .ok_or_else(|| Error::Cargo("rustc did not report its host target".to_owned()))
+        .ok_or_else(|| Error::Rustc("rustc -vV did not report a host target".to_owned()))
 }
 
-/// The output of `rustc --print cfg` for `triple`, or `None` when rustc does not know the target.
-pub fn target_cfg(dir: &Path, triple: &str) -> Option<String> {
+/// The output of `rustc --print cfg` for `triple` with the extra `--cfg` flags in `cfgs`,
+/// or `None` when rustc does not know the target.
+pub fn target_cfg(dir: &Path, triple: &str, cfgs: &[String]) -> Option<String> {
     let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
-    let output = Command::new(rustc)
+    let mut command = Command::new(rustc);
+    command
         .current_dir(dir)
         .env("RUSTUP_AUTO_INSTALL", "0")
-        .args(["--print", "cfg", "--target", triple])
-        .output()
-        .ok()?;
+        .args(["--print", "cfg", "--target", triple]);
+    for cfg in cfgs {
+        command.args(["--cfg", cfg]);
+    }
+    let output = command.output().ok()?;
     output
         .status
         .success()

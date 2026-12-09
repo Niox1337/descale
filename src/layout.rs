@@ -372,6 +372,15 @@ fn dep_info_sources(path: &Path) -> Vec<PathBuf> {
 
 /// Returns every absolute source path listed on the first line of a dep-info file.
 pub fn dep_info_paths(path: &Path) -> Vec<PathBuf> {
+    dep_info_entries(path)
+        .into_iter()
+        .filter(|source| source.is_absolute())
+        .collect()
+}
+
+/// Returns every path listed on the first line of a dep-info file. Cargo compiles workspace
+/// members from the workspace root, so their sources are relative to it.
+pub fn dep_info_entries(path: &Path) -> Vec<PathBuf> {
     let mut line = String::new();
     let Ok(file) = fs::File::open(path) else {
         return Vec::new();
@@ -400,7 +409,6 @@ pub fn dep_info_paths(path: &Path) -> Vec<PathBuf> {
         .into_iter()
         .filter(|path| !path.is_empty())
         .map(PathBuf::from)
-        .filter(|source| source.is_absolute())
         .collect()
 }
 
