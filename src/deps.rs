@@ -21,7 +21,7 @@ use serde_json::Value;
 
 use self::cfg::TargetCfg;
 use self::graph::{Cause, DepKind, Duplicate, Graph, Weight};
-use self::platform::Platform;
+use self::platform::{Origin, Platform};
 use self::registry::{IndexCache, Release};
 use self::tree::Tree;
 use self::units::{Selection, Sizes};
@@ -72,6 +72,8 @@ struct Heavy {
     bytes: Option<u64>,
     /// Crates compiled before the build script or proc macro can run.
     dependencies: usize,
+    /// Only dev dependencies need it, so only test builds compile it.
+    dev_only: bool,
 }
 
 /// A package that is compiled several times with different features.
@@ -100,23 +102,31 @@ struct Analysis {
     heavy: Vec<Heavy>,
     /// Ranked from the largest.
     splits: Vec<Split>,
-    /// What the index cache knows about newer releases of packages that hold back a version.
-    releases: HashMap<usize, Release>,
+    /// What the index cache knows about newer releases of a package (first) that holds back
+    /// an old version (second).
+    releases: HashMap<(usize, usize), Release>,
     notes: Vec<String>,
 }
 
 pub fn run(ctx: &Context, options: &Options) -> Result<Outcome, Error> {
     let platform = platform::choose(&ctx.dir, options.target.as_deref())?;
-    let metadata = cargo_dirs::resolve_graph(&ctx.dir)?;
+    if let (Origin::Option, Some(triple)) = (&platform.origin, platform.triple.as_deref()) {
+        // Custom target specifications are JSON files that only Cargo resolves.
+        if !triple.ends_with(".json") {
+            cargo_dirs::target_cfg(&ctx.dir, triple, &[])?;
+        }
+    }
     let mut notes = Vec::new();
+    let (metadata, complete) = read_metadata(&ctx.dir, &platform, &mut notes)?;
     let (graph, from_tree) = match load_trees(&ctx.dir, options.target.as_deref(), Some(&metadata)) {
         Ok(graph) => (graph, true),
-        Err(err) => {
+        Err(err) if tree_unsupported(&err) && complete => {
             notes.push(format!(
-                "cargo tree failed ({err}), so the graph comes from cargo metadata, which merges the features of every platform, build script and dev dependency."
+                "cargo tree is not available ({err}), so the graph comes from cargo metadata, which merges the features of every platform, build script and dev dependency."
             ));
             (from_metadata(&ctx.dir, &platform, &metadata)?, false)
         }
+        Err(err) => return Err(err),
     };
     let dirs = cargo_dirs::build_dirs(&metadata)?;
     let workspace_root = metadata
@@ -130,6 +140,16 @@ pub fn run(ctx: &Context, options: &Options) -> Result<Outcome, Error> {
         host_packages: graph.host_packages(),
     };
     let sizes = units::measure(&graph, &[dirs.build, dirs.target], &workspace_root, &selection);
+    if let (Some(wanted), Some(sizes)) = (&selection.profile, &sizes) {
+        if sizes.profiles.is_empty() {
+            let mut found: Vec<&str> = sizes.seen_profiles.iter().map(String::as_str).collect();
+            found.dedup();
+            let found = if found.is_empty() { "none".to_owned() } else { found.join(", ") };
+            return Err(Error::Deps(format!(
+                "no builds of the profile `{wanted}` found, the build directory holds these profile directories: {found}"
+            )));
+        }
+    }
     let analysis = analyze(graph, platform, from_tree, sizes, notes, &IndexCache::open());
     let text = if ctx.json {
         to_json_text(&output::document(&analysis))
@@ -144,11 +164,48 @@ pub fn run(ctx: &Context, options: &Options) -> Result<Outcome, Error> {
     })
 }
 
+/// Reads `cargo metadata` for every platform. Offline, that needs the packages of every
+/// platform on disk, which a build for one platform does not download. Then the metadata of
+/// the chosen platform is read, and finally the workspace members alone. Returns whether the
+/// metadata covers the whole graph of the platform.
+fn read_metadata(dir: &Path, platform: &Platform, notes: &mut Vec<String>) -> Result<(Value, bool), Error> {
+    let full = match cargo_dirs::resolve_graph(dir, &[]) {
+        Ok(metadata) => return Ok((metadata, true)),
+        Err(err) => err,
+    };
+    if let (Some(triple), true) = (platform.triple.as_deref(), platform.more.is_empty()) {
+        if let Ok(metadata) = cargo_dirs::resolve_graph(dir, &["--filter-platform", triple]) {
+            return Ok((metadata, true));
+        }
+    }
+    match cargo_dirs::resolve_graph(dir, &["--no-deps"]) {
+        Ok(metadata) => {
+            notes.push(format!(
+                "cargo metadata could not read every package offline ({full}), so build scripts of dependencies are not known. Run `cargo fetch` to see them."
+            ));
+            Ok((metadata, false))
+        }
+        Err(_) => Err(full),
+    }
+}
+
+/// Whether `cargo tree` failed because this Cargo does not offer it or its options.
+fn tree_unsupported(err: &Error) -> bool {
+    let Error::Cargo(message) = err else {
+        return false;
+    };
+    ["no such command", "unexpected argument", "wasn't expected", "unrecognized"]
+        .iter()
+        .any(|sign| message.contains(sign))
+}
+
 /// Counts duplicate versions and finds the heaviest dependency for the platform Cargo builds
-/// for. Runs `cargo tree` twice and reads no build directory, so the heaviest dependency is
-/// the one with the most exclusive crates.
+/// for. Runs `cargo tree -e normal,build` once and reads no build directory. Dev dependencies
+/// are ignored, so versions that only tests pull in are not counted, and the heaviest
+/// dependency is the one with the most crates only reachable through it.
 pub fn summarize(ctx: &Context) -> Result<Summary, Error> {
-    Ok(summary(&load_trees(&ctx.dir, None, None)?))
+    let build = Tree::parse(&cargo_dirs::tree(&ctx.dir, "normal,build", tree::FORMAT, None)?);
+    Ok(summary(&Graph::from_trees(&build, &build, None)?))
 }
 
 fn summary(graph: &Graph) -> Summary {
@@ -180,7 +237,9 @@ fn load_trees(dir: &Path, target: Option<&str>, metadata: Option<&Value>) -> Res
 /// Reads the graph from the resolve of `cargo metadata`, for when `cargo tree` fails.
 fn from_metadata(dir: &Path, platform: &Platform, metadata: &Value) -> Result<Graph, Error> {
     let cfg = platform.triple.as_deref().and_then(|triple| {
-        cargo_dirs::target_cfg(dir, triple, &cfg::rustflags_cfgs()).map(|printed| TargetCfg::parse(triple, &printed))
+        cargo_dirs::target_cfg(dir, triple, &cfg::rustflags_cfgs())
+            .ok()
+            .map(|printed| TargetCfg::parse(triple, &printed))
     });
     Graph::parse(metadata, cfg.as_ref())
 }
@@ -221,17 +280,20 @@ fn analyze(
     let mut releases = HashMap::new();
     for version in duplicates.iter().flat_map(|d| &d.versions) {
         if let Cause::Fixable { dependencies, .. } = &version.cause {
+            let old = &graph.packages[version.package];
             for &dependency in dependencies {
-                let package = &graph.packages[dependency];
-                releases.entry(dependency).or_insert_with(|| match package.source_label() {
-                    None => index.check(&package.name, &package.version),
-                    Some(_) => Release::Latest,
-                });
+                let holder = &graph.packages[dependency];
+                let release = match holder.source_label() {
+                    None => index.check(&holder.name, &holder.version, &old.name, &old.version),
+                    Some(_) => Release::NotRegistry,
+                };
+                releases.insert((dependency, version.package), release);
             }
         }
     }
 
     let reachable = graph.reachable(true);
+    let built = graph.reachable(false);
     let mut heavy: Vec<Heavy> = (0..graph.packages.len())
         .filter(|&p| {
             let package = &graph.packages[p];
@@ -244,17 +306,22 @@ fn analyze(
                 own + sizes.build_scripts[package]
             }),
             dependencies: graph.compile_time_dependencies(package).len(),
+            dev_only: !built[package],
         })
         .collect();
     heavy.sort_by(|a, b| {
-        b.bytes
-            .cmp(&a.bytes)
+        a.dev_only
+            .cmp(&b.dev_only)
+            .then_with(|| b.bytes.cmp(&a.bytes))
             .then_with(|| b.dependencies.cmp(&a.dependencies))
             .then_with(|| graph.packages[a.package].name.cmp(&graph.packages[b.package].name))
     });
 
     let mut splits: Vec<Split> = (0..graph.packages.len())
-        .filter(|&p| reachable[p] && graph.feature_sets[p] > 1)
+        .filter(|&p| {
+            let builds = sizes.as_ref().map_or(0, |sizes| sizes.library_builds[p]);
+            reachable[p] && (graph.feature_sets[p] > 1 || builds > 1)
+        })
         .map(|package| Split {
             package,
             feature_sets: graph.feature_sets[package],
@@ -306,7 +373,7 @@ mod tests {
     use super::graph::Graph;
     use super::graph::tests::metadata;
     use super::platform::{Origin, Platform};
-    use super::registry::IndexCache;
+    use super::registry::{IndexCache, Release};
     use super::{Heaviest, analyze, output, summary};
 
     const CRATES: Option<&str> = Some("registry+https://github.com/rust-lang/crates.io-index");
@@ -351,6 +418,7 @@ mod tests {
         let platform = Platform {
             triple: Some("aarch64-apple-darwin".to_owned()),
             origin: Origin::Host,
+            more: Vec::new(),
         };
         let analysis = analyze(graph(), platform, true, None, Vec::new(), &IndexCache::default());
         let text = output::render(&analysis, 1, false);
@@ -365,10 +433,47 @@ mod tests {
         assert!(text.contains("aarch64-apple-darwin are counted (the host"), "{text}");
         assert!(!text.contains("SIZE"), "{text}");
 
+        for line in text.lines() {
+            assert!(line.chars().count() <= 100, "{line}");
+        }
+
         let json = output::document(&analysis);
         assert_eq!(json["command"], "deps");
         assert_eq!(json["duplicates"][0]["versions"][0]["fix"], "direct_dependency");
         assert_eq!(json["duplicates"][0]["versions"][0]["upgrade"][0]["index_checked"], false);
         assert!(json["dependencies"][0]["exclusive_bytes"].is_null());
+    }
+
+    #[test]
+    fn shows_feature_splits_without_sizes_and_the_fix_the_index_supports() {
+        let mut graph = graph();
+        let leaf = graph.packages.iter().position(|p| p.name == "leaf" && p.version == "2.0.0").unwrap();
+        graph.feature_sets[leaf] = 2;
+        let platform = Platform {
+            triple: None,
+            origin: Origin::Option,
+            more: Vec::new(),
+        };
+        let mut analysis = analyze(graph, platform, true, None, Vec::new(), &IndexCache::default());
+        let old = analysis.graph.packages.iter().position(|p| p.name == "leaf" && p.version == "1.0.0").unwrap();
+        let big = analysis.graph.packages.iter().position(|p| p.name == "big").unwrap();
+        let mut fix = |release: Release| {
+            analysis.releases.insert((big, old), release);
+            output::render(&analysis, 10, false)
+        };
+        let text = fix(Release::Update("1.4.0".to_owned()));
+        assert!(text.contains("leaf 2.0.0             2"), "{text}");
+        assert!(text.contains("`cargo update -p big` to 1.4.0"), "{text}");
+        let text = fix(Release::Upgrade("2.1.0".to_owned()));
+        assert!(text.contains("upgrade big to 2.1.0 in Cargo.toml"), "{text}");
+        let text = fix(Release::StillNeeds {
+            release: "1.9.0".to_owned(),
+            requirement: "^1".to_owned(),
+        });
+        assert!(text.contains("held back by big, its newest release 1.9.0 still needs leaf ^1"), "{text}");
+        let json = output::document(&analysis);
+        let upgrade = &json["duplicates"][0]["versions"][0]["upgrade"][0];
+        assert_eq!(upgrade["action"], "held_back");
+        assert_eq!(upgrade["index_checked"], true);
     }
 }

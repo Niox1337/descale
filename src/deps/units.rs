@@ -54,6 +54,14 @@ pub struct Sizes {
     pub dirs: Vec<PathBuf>,
     /// Profile directories whose units count, relative to the scanned directory.
     pub profiles: BTreeSet<String>,
+    /// Every profile directory that holds units, counted or not.
+    pub seen_profiles: BTreeSet<String>,
+    /// Bytes of the scanned directories, including incremental caches and the uplifted
+    /// copies of final artifacts, which belong to no unit.
+    pub total: u64,
+    /// Whether a scanned directory lies outside the workspace, where other workspaces may
+    /// build into it as well.
+    pub outside_workspace: bool,
     /// Entries that could not be read while measuring.
     pub unreadable: u64,
 }
@@ -105,12 +113,20 @@ pub fn measure(graph: &Graph, dirs: &[PathBuf], workspace_root: &Path, selection
     }
     let mut walker = Walker::new();
     let mut units: Vec<Unit> = Vec::new();
+    let mut rest: Vec<PathBuf> = Vec::new();
+    let mut directories: Vec<PathBuf> = Vec::new();
     for dir in &scanned {
-        for (key, paths) in layout::classify(dir, &mut walker).units {
+        let classification = layout::classify(dir, &mut walker);
+        for (key, paths) in classification.units {
             let evidence = inspect(&paths, workspace_root);
             units.push(Unit { key, paths, evidence });
         }
+        rest.extend(classification.incremental);
+        rest.extend(classification.other);
+        directories.extend(classification.directories);
     }
+    let root = workspace_root.canonicalize().map_or_else(|_| workspace_root.to_path_buf(), |root| plain_path(&root));
+    let outside_workspace = scanned.iter().any(|dir| !dir.starts_with(&root));
     let matcher = Matcher::new(graph, &scanned);
     let owners = attribute(&matcher, &units);
 
@@ -126,6 +142,7 @@ pub fn measure(graph: &Graph, dirs: &[PathBuf], workspace_root: &Path, selection
         libraries: vec![0; count],
         library_builds: vec![0; count],
         dirs: scanned.clone(),
+        outside_workspace,
         ..Sizes::default()
     };
     let mut libraries_per_profile: HashMap<(usize, &str), usize> = HashMap::new();
@@ -134,12 +151,15 @@ pub fn measure(graph: &Graph, dirs: &[PathBuf], workspace_root: &Path, selection
             Owner::Package(package) => Some(*package),
             _ => None,
         };
+        sizes.seen_profiles.insert(unit.key.profile.clone());
+        // Measured for every unit, so that the total counts files shared by hard links once.
+        let bytes: u64 = unit.paths.iter().map(|path| walker.size(path)).sum();
+        sizes.total += bytes;
         let host_side = unit.evidence.kind == Kind::BuildScript
             || package.is_some_and(|p| graph.packages[p].proc_macro || selection.host_packages.contains(&p));
         if !selection.keeps(&unit.key.profile, cross_dirs, host_side) {
             continue;
         }
-        let bytes: u64 = unit.paths.iter().map(|path| walker.size(path)).sum();
         sizes.profiles.insert(unit.key.profile.clone());
         match owner {
             Owner::Package(package) => {
@@ -160,6 +180,8 @@ pub fn measure(graph: &Graph, dirs: &[PathBuf], workspace_root: &Path, selection
     for ((package, _), builds) in libraries_per_profile {
         sizes.library_builds[package] = sizes.library_builds[package].max(builds);
     }
+    sizes.total += rest.iter().map(|path| walker.size(path)).sum::<u64>();
+    sizes.total += directories.iter().map(|dir| walker.own(dir)).sum::<u64>();
     sizes.unreadable = walker.unreadable();
     Some(sizes)
 }
@@ -381,6 +403,13 @@ impl<'a> Matcher<'a> {
         }
     }
 
+    /// Whether `unit` is the name of `package` or of one of its targets.
+    fn names_unit(&self, package: usize, unit: &str) -> bool {
+        let unit = normalize(unit);
+        let package = &self.graph.packages[package];
+        normalize(&package.name) == unit || package.targets.iter().any(|target| normalize(target) == unit)
+    }
+
     fn by_version(&self, unit: &str, version: &str) -> ByVersion {
         let Some(candidates) = self.names.get(&normalize(unit)) else {
             return ByVersion::None;
@@ -417,8 +446,11 @@ fn attribute(matcher: &Matcher<'_>, units: &[Unit]) -> Vec<Owner> {
         .map(|unit| {
             let evidence = &unit.evidence;
             if !evidence.sources.is_empty() {
+                // Sources of another workspace or of a removed member can lie below a package
+                // of this graph, so the package also has to carry the name of the unit.
                 let found = matcher
                     .by_sources(&evidence.sources)
+                    .filter(|&package| matcher.names_unit(package, &unit.key.name))
                     .or_else(|| matcher.by_directory_name(&unit.key.name, &evidence.sources));
                 return Some(found.map_or(Owner::Elsewhere, Owner::Package));
             }
@@ -544,6 +576,9 @@ mod tests {
         write(&unit("dup", STALE).join("out/libdup.rlib"), 700_000);
         dep_info(&unit("app", MEMBER).join("out/app-x.d"), &[Path::new("src/lib.rs")]);
         write(&unit("app", MEMBER).join("out/libapp.rlib"), 200_000);
+        // A removed member, or a member of another workspace, compiled from the same relative path.
+        dep_info(&unit("gone", MEMBER).join("out/gone-x.d"), &[Path::new("src/lib.rs")]);
+        write(&unit("gone", MEMBER).join("out/libgone.rlib"), 50_000);
 
         let sizes = measured(&graph, &build, &root);
         let v1 = of(&graph, &sizes, "dup", "1.0.0");
@@ -556,7 +591,8 @@ mod tests {
         assert!(sizes.build_scripts[dup1] >= 500_000, "build script had {}", sizes.build_scripts[dup1]);
         assert_eq!(sizes.library_builds[dup1], 1);
         assert!(sizes.by_name.is_empty());
-        assert!((700_000..800_000).contains(&sizes.unattributed), "unattributed {}", sizes.unattributed);
+        assert!((750_000..850_000).contains(&sizes.unattributed), "unattributed {}", sizes.unattributed);
+        assert!(sizes.total >= sizes.packages.iter().sum::<u64>() + sizes.unattributed);
     }
 
     #[test]

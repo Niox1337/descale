@@ -25,9 +25,11 @@ pub enum Origin {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Platform {
-    /// `None` when every platform counts.
+    /// `None` when every platform counts. The first one when several are configured.
     pub triple: Option<String>,
     pub origin: Origin,
+    /// Further triples of a `build.target` list, which Cargo builds for as well.
+    pub more: Vec<String>,
 }
 
 impl Platform {
@@ -47,8 +49,13 @@ impl Platform {
             Origin::Config(path) => format!("from build.target in {}", path.display()),
             Origin::Host => "the host, no build.target is configured".to_owned(),
         };
+        let mut triples = triple.clone();
+        for more in &self.more {
+            triples.push_str(", ");
+            triples.push_str(more);
+        }
         format!(
-            "Dependencies used on {triple} are counted ({origin}), pass `--target <triple>` or `--target {ALL_TARGETS}` to change it."
+            "Dependencies used on {triples} are counted ({origin}), pass `--target <triple>` or `--target {ALL_TARGETS}` to change it."
         )
     }
 }
@@ -60,28 +67,33 @@ pub fn choose(dir: &Path, option: Option<&str>) -> Result<Platform, Error> {
         return Ok(Platform {
             triple: (option != ALL_TARGETS).then(|| option.to_owned()),
             origin: Origin::Option,
+            more: Vec::new(),
         });
     }
     if let Some(triple) = env::var("CARGO_BUILD_TARGET").ok().filter(|triple| !triple.is_empty()) {
         return Ok(Platform {
             triple: Some(triple),
             origin: Origin::Environment,
+            more: Vec::new(),
         });
     }
-    if let Some((triple, path)) = configured_target(dir) {
+    if let Some((mut triples, path)) = configured_target(dir) {
+        let first = triples.remove(0);
         return Ok(Platform {
-            triple: Some(triple),
+            triple: Some(first),
             origin: Origin::Config(path),
+            more: triples,
         });
     }
     Ok(Platform {
         triple: Some(cargo_dirs::host_triple(dir)?),
         origin: Origin::Host,
+        more: Vec::new(),
     })
 }
 
 /// The first `build.target` of the configuration files Cargo reads for `dir`, nearest first.
-fn configured_target(dir: &Path) -> Option<(String, PathBuf)> {
+fn configured_target(dir: &Path) -> Option<(Vec<String>, PathBuf)> {
     let cargo_home = env::var_os("CARGO_HOME")
         .map(PathBuf::from)
         .or_else(|| crate::report::home_directory().map(|home| home.join(".cargo")));
@@ -98,62 +110,43 @@ fn configured_target(dir: &Path) -> Option<(String, PathBuf)> {
     })
 }
 
-/// Reads `build.target` from the text of a Cargo configuration file. A list of targets yields
-/// its first entry.
-///
-/// shortcut: understands `[build]` tables, dotted keys and one line inline tables and arrays,
-/// upgrade to a TOML parser when multi line values have to be supported.
-fn build_target(text: &str) -> Option<String> {
-    let mut table = String::new();
-    for line in text.lines() {
-        let line = line.trim();
-        if line.starts_with('#') || line.is_empty() {
-            continue;
-        }
-        if let Some(header) = line.strip_prefix('[') {
-            table = header.trim_end_matches(']').trim().replace(['"', ' '], "");
-            continue;
-        }
-        let Some((key, value)) = line.split_once('=') else {
-            continue;
-        };
-        let key = key.trim().replace(['"', ' '], "");
-        let full = if table.is_empty() { key } else { format!("{table}.{key}") };
-        let value = value.trim();
-        if full == "build.target" {
-            return first_string(value);
-        }
-        if full == "build" && value.starts_with('{') {
-            let inner = value.split("target").nth(1)?;
-            return first_string(inner.trim_start().strip_prefix('=')?.trim());
-        }
-    }
-    None
-}
-
-/// The first quoted string of `value`, which may be a string or an array of strings.
-fn first_string(value: &str) -> Option<String> {
-    let start = value.find(['"', '\''])?;
-    let quote = value[start..].chars().next()?;
-    let rest = &value[start + 1..];
-    let end = rest.find(quote)?;
-    Some(rest[..end].to_owned()).filter(|text| !text.is_empty())
+/// Reads `build.target` from the text of a Cargo configuration file, a string or a list of
+/// strings. Returns `None` when the key is missing or the file is no valid TOML.
+fn build_target(text: &str) -> Option<Vec<String>> {
+    let document = text.parse::<toml_edit::DocumentMut>().ok()?;
+    let value = document.get("build")?.get("target")?;
+    let triples: Vec<String> = match value.as_str() {
+        Some(triple) => vec![triple.to_owned()],
+        None => value
+            .as_array()?
+            .iter()
+            .filter_map(|entry| entry.as_str().map(str::to_owned))
+            .collect(),
+    };
+    Some(triples).filter(|triples| !triples.is_empty() && triples.iter().all(|triple| !triple.is_empty()))
 }
 
 #[cfg(test)]
 mod tests {
     use super::build_target;
 
+    fn first(text: &str) -> Option<String> {
+        build_target(text).map(|mut triples| triples.remove(0))
+    }
+
     #[test]
     fn reads_build_target_in_its_common_spellings() {
-        assert_eq!(build_target("[build]\ntarget = \"x86_64-pc-windows-gnu\"\n").as_deref(), Some("x86_64-pc-windows-gnu"));
+        assert_eq!(first("[build]\ntarget = \"x86_64-pc-windows-gnu\"\n").as_deref(), Some("x86_64-pc-windows-gnu"));
         assert_eq!(
-            build_target("# comment\n[alias]\nb = \"build\"\n[build]\njobs = 4\ntarget = [\"wasm32-unknown-unknown\", \"x86_64-unknown-linux-gnu\"]\n")
-                .as_deref(),
-            Some("wasm32-unknown-unknown")
+            build_target("# comment\n[alias]\nb = \"build\"\n[build]\njobs = 4\ntarget = [\n  \"wasm32-unknown-unknown\",\n  \"x86_64-unknown-linux-gnu\",\n]\n"),
+            Some(vec!["wasm32-unknown-unknown".to_owned(), "x86_64-unknown-linux-gnu".to_owned()])
         );
-        assert_eq!(build_target("build.target = 'aarch64-apple-darwin'\n").as_deref(), Some("aarch64-apple-darwin"));
-        assert_eq!(build_target("build = { target = \"thumbv7em-none-eabihf\" }\n").as_deref(), Some("thumbv7em-none-eabihf"));
+        assert_eq!(first("build.target = 'aarch64-apple-darwin'\n").as_deref(), Some("aarch64-apple-darwin"));
+        assert_eq!(first("build = { target = \"thumbv7em-none-eabihf\" }\n").as_deref(), Some("thumbv7em-none-eabihf"));
+        assert_eq!(
+            first("build = { target-dir = \"target\", target = \"x86_64-unknown-linux-gnu\" }\n").as_deref(),
+            Some("x86_64-unknown-linux-gnu")
+        );
         assert_eq!(build_target("[target.x86_64-pc-windows-msvc]\nlinker = \"lld\"\n"), None);
         assert_eq!(build_target("[build]\nrustflags = [\"--cfg\", \"x\"]\n"), None);
     }

@@ -32,6 +32,8 @@ pub struct Package {
     pub proc_macro: bool,
     pub build_script: bool,
     pub member: bool,
+    /// Names of the targets, such as a library named differently from the package.
+    pub targets: Vec<String>,
 }
 
 impl Package {
@@ -108,8 +110,9 @@ pub enum Cause {
         members: Vec<usize>,
         dependencies: Vec<usize>,
     },
-    /// Some dependent sits deeper in the tree.
-    Deeper,
+    /// Dependents in `through` sit deeper in the tree, or are another version of the crate
+    /// that re-exports this one, so no change to the workspace removes this version.
+    Deeper { through: Vec<usize> },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -455,9 +458,16 @@ impl Graph {
                         let mut who = dependents[package].clone();
                         who.sort_by(|a, b| by_name_and_version(&self.packages[*a], &self.packages[*b]));
                         who.dedup();
+                        let reachable_by_workspace =
+                            |from: usize| self.packages[from].member || direct[from];
+                        let through: Vec<usize> = who
+                            .iter()
+                            .copied()
+                            .filter(|&from| !reachable_by_workspace(from) || self.packages[from].name == name)
+                            .collect();
                         let cause = if compare_versions(&self.packages[package].version, newest) == Ordering::Equal {
                             Cause::Newest
-                        } else if who.iter().all(|&from| self.packages[from].member || direct[from]) {
+                        } else if who.iter().all(|&from| reachable_by_workspace(from)) {
                             // A dependent with the same name re-exports another version of itself.
                             let (members, dependencies): (Vec<usize>, Vec<usize>) = who
                                 .iter()
@@ -465,12 +475,12 @@ impl Graph {
                                 .filter(|&from| self.packages[from].name != name)
                                 .partition(|&from| self.packages[from].member);
                             if members.is_empty() && dependencies.is_empty() {
-                                Cause::Deeper
+                                Cause::Deeper { through }
                             } else {
                                 Cause::Fixable { members, dependencies }
                             }
                         } else {
-                            Cause::Deeper
+                            Cause::Deeper { through }
                         };
                         DuplicateVersion {
                             package,
@@ -565,8 +575,16 @@ impl Listing {
                 .flatten()
                 .filter_map(Value::as_str)
                 .collect();
+            let targets = package
+                .get("targets")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|target| target.get("name").and_then(Value::as_str).map(str::to_owned))
+                .collect();
             index.insert(id.clone(), packages.len());
             packages.push(Package {
+                targets,
                 name: text(package, "name")?.to_owned(),
                 version: text(package, "version")?.to_owned(),
                 source: package.get("source").and_then(Value::as_str).map(str::to_owned),
@@ -670,6 +688,7 @@ fn package_from_tree(named: &TreePackage) -> Package {
         proc_macro: false,
         build_script: false,
         member: false,
+        targets: Vec::new(),
     }
 }
 
@@ -942,7 +961,7 @@ pub mod tests {
         assert_eq!(duplicates.len(), 1);
         let old = duplicates[0].versions.iter().find(|v| v.package == find("compat", "1.0.0")).unwrap();
         // compat 2.0.0 depends on compat 1.0.0 to re-export it, so upgrading compat is no fix.
-        assert!(matches!(old.cause, Cause::Deeper), "{:?}", old.cause);
+        assert!(matches!(old.cause, Cause::Deeper { .. }), "{:?}", old.cause);
     }
 
     #[test]
@@ -997,7 +1016,8 @@ pub mod tests {
         ];
         let graph = Graph::parse(&metadata(&packages, &["app"], &deps), None).unwrap();
         let duplicates = graph.duplicates();
-        assert_eq!(duplicates[0].versions[0].cause, Cause::Deeper);
+        let c = graph.packages.iter().position(|p| p.name == "c").unwrap();
+        assert_eq!(duplicates[0].versions[0].cause, Cause::Deeper { through: vec![c] });
         assert_eq!(
             names(&graph, &duplicates[0].versions[0].path),
             ["app 0.1.0", "a 1.0.0", "b 1.0.0", "c 1.0.0", "dup 1.0.0"]

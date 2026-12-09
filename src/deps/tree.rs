@@ -45,7 +45,7 @@ impl Tree {
                 continue;
             };
             let rest = &line[digits..];
-            let (package, features) = rest.split_once('|').unwrap_or((rest, ""));
+            let (package, features) = rest.rsplit_once('|').unwrap_or((rest, ""));
             let features = features.trim_end().trim_end_matches(" (*)").trim();
             let package = package.trim_end().trim_end_matches(" (*)");
             let (package, proc_macro) = match package.strip_suffix(" (proc-macro)") {
@@ -108,12 +108,12 @@ mod tests {
 2serde_derive v1.0.0 (proc-macro)|default
 3syn v2.0.0|full
 4unicode-ident v1.0.0|
-1util v0.1.0 (/work/util)|
+1util v0.1.0 (/work/a|b/util)|
 2serde v1.0.0|derive,std (*)
 2unicode-ident v1.0.0|
 2bs v1.0.0 (https://example.com/bs?branch=main#0123abcd)|
 
-0util v0.1.0 (/work/util)|
+0util v0.1.0 (/work/a|b/util)|
 1serde v1.0.0|std
 2serde_core v1.0.0|
 ";
@@ -142,6 +142,7 @@ mod tests {
         assert!(tree.proc_macros.contains(&derive));
         let bs = tree.packages.iter().find(|p| p.name == "bs").unwrap();
         assert_eq!(bs.source, "https://example.com/bs?branch=main#0123abcd");
+        assert!(tree.packages.iter().any(|p| p.name == "util" && p.source == "/work/a|b/util"));
         assert_eq!(tree.packages[0].source, "/work/app");
     }
 }

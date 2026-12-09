@@ -8,11 +8,15 @@ use serde_json::{Value, json};
 use super::graph::{Cause, DepKind, Graph, Package};
 use super::platform::Origin;
 use super::registry::Release;
-use super::{Analysis, bytes_of};
+use super::units::Sizes;
+use super::{Analysis, Split, bytes_of};
 use crate::ui::{self, Styles, format_bytes};
 
 /// Paths longer than this many characters lose packages in the middle.
 const MAX_PATH_CHARS: usize = 56;
+
+/// Notes are wrapped to this many characters.
+const NOTE_WIDTH: usize = 100;
 
 fn plural(count: usize, one: &str, many: &str) -> String {
     format!("{count} {}", if count == 1 { one } else { many })
@@ -57,9 +61,36 @@ pub(super) fn render(analysis: &Analysis, top: usize, color: bool) -> String {
 
     let _ = writeln!(out);
     for note in notes(analysis) {
-        let _ = writeln!(out, "{}", styles.paint(styles.dim, &note));
+        for line in wrap(&note, NOTE_WIDTH) {
+            let _ = writeln!(out, "{}", styles.paint(styles.dim, &line));
+        }
     }
     out
+}
+
+/// Breaks `text` at spaces into lines of at most `width` characters. A word longer than
+/// `width` gets a line of its own.
+fn wrap(text: &str, width: usize) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut line = String::new();
+    for word in text.split(' ') {
+        if !line.is_empty() && line.chars().count() + 1 + word.chars().count() > width {
+            lines.push(std::mem::take(&mut line));
+        }
+        if !line.is_empty() {
+            line.push(' ');
+        }
+        line.push_str(word);
+    }
+    if !line.is_empty() {
+        lines.push(line);
+    }
+    lines
+}
+
+/// The sum of the bytes attributed to packages.
+fn attributed(sizes: &Sizes) -> u64 {
+    sizes.packages.iter().sum()
 }
 
 fn notes(analysis: &Analysis) -> Vec<String> {
@@ -71,9 +102,17 @@ fn notes(analysis: &Analysis) -> Vec<String> {
             let profiles: Vec<&str> = sizes.profiles.iter().map(String::as_str).collect();
             let profiles = if profiles.is_empty() { "no profile".to_owned() } else { profiles.join(", ") };
             notes.push(format!(
-                "Sizes cover the profiles {profiles} in {}. Other workspaces that share this directory add their builds of the same package versions.",
-                dirs.join(" and ")
+                "Sizes cover the profiles {profiles} in {}, which holds {} in all, {} of it in builds of the packages above. Incremental caches and the copies of final artifacts belong to no package and only count in the total.",
+                dirs.join(" and "),
+                format_bytes(sizes.total),
+                format_bytes(attributed(sizes)),
             ));
+            if sizes.outside_workspace {
+                notes.push(
+                    "The build directory lies outside the workspace. Other workspaces that build into it add their builds of the same package versions."
+                        .to_owned(),
+                );
+            }
             if analysis.platform.is_cross() {
                 notes.push(
                     "Host builds of build scripts, proc macros and the crates they need are included from the profile directories next to the target directories."
@@ -82,7 +121,7 @@ fn notes(analysis: &Analysis) -> Vec<String> {
             }
             if sizes.unattributed > 0 {
                 notes.push(format!(
-                    "{} of builds belong to no package of the current Cargo.lock, such as versions that are no longer locked.",
+                    "{} of builds belong to no package of this graph, such as versions that are no longer locked, removed members or builds of other workspaces.",
                     format_bytes(sizes.unattributed)
                 ));
             }
@@ -98,6 +137,12 @@ fn notes(analysis: &Analysis) -> Vec<String> {
     if !analysis.from_tree {
         notes.push(
             "Only version duplicates are shown. Run `descale cache why` to find crates rebuilt with different features."
+                .to_owned(),
+        );
+    }
+    if !analysis.weights.is_empty() {
+        notes.push(
+            "ONLY IT NEEDS counts the crates only reachable through a dependency. Removing it can drop a few more crates when features it enables pull them in."
                 .to_owned(),
         );
     }
@@ -120,21 +165,6 @@ fn table(
     drop: Option<usize>,
     styles: &Styles,
 ) {
-    fn emit<const N: usize>(
-        out: &mut String,
-        header: &[&str],
-        rows: Vec<Vec<String>>,
-        right: &[bool],
-        styles: &Styles,
-    ) {
-        let header: [&str; N] = std::array::from_fn(|i| header[i]);
-        let right: [bool; N] = std::array::from_fn(|i| right[i]);
-        let rows: Vec<[String; N]> = rows
-            .into_iter()
-            .map(|mut row| std::array::from_fn(|i| std::mem::take(&mut row[i])))
-            .collect();
-        ui::table(out, &header, &rows, &right, styles);
-    }
     let keep = |index: &usize| Some(*index) != drop;
     let header: Vec<&str> = (0..header.len()).filter(keep).map(|i| header[i]).collect();
     let right: Vec<bool> = (0..right.len()).filter(keep).map(|i| right[i]).collect();
@@ -148,12 +178,7 @@ fn table(
                 .collect()
         })
         .collect();
-    match header.len() {
-        3 => emit::<3>(out, &header, rows, &right, styles),
-        4 => emit::<4>(out, &header, rows, &right, styles),
-        5 => emit::<5>(out, &header, rows, &right, styles),
-        _ => emit::<6>(out, &header, rows, &right, styles),
-    }
+    ui::table(out, &header, &rows, &right, styles);
 }
 
 /// `name version`, followed by the source when it is not crates.io.
@@ -223,38 +248,41 @@ fn split_section(out: &mut String, analysis: &Analysis, top: usize, styles: &Sty
         return;
     }
     let graph = &analysis.graph;
-    let _ = writeln!(
-        out,
-        "\n{}",
-        styles.paint(styles.section, "Compiled several times with different features")
-    );
-    let rows = analysis
-        .splits
-        .iter()
-        .take(top)
-        .map(|split| {
-            vec![
-                label(&graph.packages[split.package], true),
-                split.feature_sets.to_string(),
-                split.builds.map_or_else(String::new, |builds| builds.to_string()),
-                split.bytes.map_or_else(String::new, format_bytes),
-            ]
-        })
-        .collect();
-    let drop = analysis.sizes.is_none();
-    if drop {
-        table(out, &["CRATE", "FEATURE SETS"], rows, &[false, true], None, styles);
-    } else {
-        table(
-            out,
-            &["CRATE", "FEATURE SETS", "BUILDS", "SIZE"],
-            rows,
-            &[false, true, true, true],
-            None,
-            styles,
-        );
+    let (features, twice): (Vec<&Split>, Vec<&Split>) =
+        analysis.splits.iter().partition(|split| split.feature_sets > 1);
+    let _ = writeln!(out, "\n{}", styles.paint(styles.section, "Compiled several times"));
+    if !features.is_empty() {
+        let rows: Vec<Vec<String>> = features
+            .iter()
+            .take(top)
+            .map(|split| {
+                vec![
+                    label(&graph.packages[split.package], true),
+                    split.feature_sets.to_string(),
+                    split.builds.map_or_else(String::new, |builds| builds.to_string()),
+                    split.bytes.map_or_else(String::new, format_bytes),
+                ]
+            })
+            .collect();
+        let header = ["CRATE", "FEATURE SETS", "BUILDS", "SIZE"];
+        let columns = if analysis.sizes.is_none() { 2 } else { 4 };
+        ui::table(out, &header[..columns], &rows, &[false, true, true, true], styles);
+        more(out, features.len().saturating_sub(top), "crate", "crates");
     }
-    more(out, analysis.splits.len().saturating_sub(top), "crate", "crates");
+    if !twice.is_empty() {
+        let bytes: u64 = twice.iter().filter_map(|split| split.bytes).sum();
+        let names: Vec<&str> = twice.iter().map(|split| graph.packages[split.package].name.as_str()).collect();
+        let line = format!(
+            "{} built twice with the same features, for build scripts and for the target ({} in both builds): {}",
+            plural(twice.len(), "crate", "crates"),
+            format_bytes(bytes),
+            names.join(", ")
+        );
+        for (index, line) in wrap(&line, NOTE_WIDTH - 2).into_iter().enumerate() {
+            let indent = if index == 0 { "  " } else { "    " };
+            let _ = writeln!(out, "{indent}{line}");
+        }
+    }
 }
 
 fn weight_section(out: &mut String, analysis: &Analysis, top: usize, styles: &Styles) {
@@ -312,7 +340,11 @@ fn heavy_section(out: &mut String, analysis: &Analysis, top: usize, styles: &Sty
             let package = &graph.packages[heavy.package];
             vec![
                 label(package, true),
-                heavy_kind(package).to_owned(),
+                if heavy.dev_only {
+                    format!("{}, dev only", heavy_kind(package))
+                } else {
+                    heavy_kind(package).to_owned()
+                },
                 heavy.bytes.map_or_else(String::new, format_bytes),
                 heavy.dependencies.to_string(),
             ]
@@ -381,34 +413,44 @@ fn names(graph: &Graph, packages: &[usize]) -> String {
 /// How the version `package` could leave the graph.
 fn fix_text(analysis: &Analysis, package: usize, cause: &Cause) -> String {
     let graph = &analysis.graph;
+    let old = &graph.packages[package];
     match cause {
         Cause::Newest => String::new(),
-        Cause::Deeper => "deeper in the tree".to_owned(),
+        Cause::Deeper { through } => {
+            let mut all: Vec<&str> = through.iter().map(|&p| graph.packages[p].name.as_str()).collect();
+            all.dedup();
+            let shown: Vec<&str> = all.iter().take(2).copied().collect();
+            let rest = all.len().saturating_sub(shown.len());
+            let mut text = format!("also needed by {}", shown.join(", "));
+            if rest > 0 {
+                let _ = write!(text, " and {rest} more");
+            }
+            text.push_str(", not direct dependencies");
+            text
+        }
         Cause::Fixable { members, dependencies } => {
-            let mut upgrade = Vec::new();
-            let mut latest = Vec::new();
-            let mut unknown = Vec::new();
-            for &dependency in dependencies {
-                match analysis.releases.get(&dependency) {
-                    Some(Release::Newer(version)) => {
-                        upgrade.push(format!("{} to {version}", graph.packages[dependency].name));
-                    }
-                    Some(Release::Latest) => latest.push(dependency),
-                    _ => unknown.push(dependency),
-                }
-            }
             let mut parts = Vec::new();
-            if !upgrade.is_empty() {
-                parts.push(format!("upgrade {}", upgrade.join(", ")));
-            }
-            if !latest.is_empty() {
-                parts.push(format!("held back by {}", names(graph, &latest)));
-            }
-            if !unknown.is_empty() {
-                parts.push(format!("held back by {}, check for a newer release", names(graph, &unknown)));
+            for &dependency in dependencies {
+                let holder = &graph.packages[dependency];
+                let name = &holder.name;
+                parts.push(match analysis.releases.get(&(dependency, package)) {
+                    Some(Release::Update(version)) => format!("`cargo update -p {name}` to {version}"),
+                    Some(Release::Upgrade(version)) => format!("upgrade {name} to {version} in Cargo.toml"),
+                    Some(Release::StillNeeds { release, requirement }) => {
+                        format!("held back by {name}, its newest release {release} still needs {} {requirement}", old.name)
+                    }
+                    Some(Release::NotRegistry) if holder.source.is_none() => {
+                        format!("raise the requirement in {name} (path)")
+                    }
+                    Some(Release::NotRegistry) => format!(
+                        "held back by {name} ({}), check it for a newer release",
+                        holder.source_label().unwrap_or("registry")
+                    ),
+                    Some(Release::Unknown) | None => format!("held back by {name}, check for a newer release"),
+                });
             }
             if !members.is_empty() {
-                if graph.packages[package].source.is_none() {
+                if old.source.is_none() {
                     parts.push(format!("path dependency of {}", names(graph, members)));
                 } else {
                     parts.push(format!("raise the requirement in {}", names(graph, members)));
@@ -441,21 +483,29 @@ pub(super) fn document(analysis: &Analysis) -> Value {
                     let package = &graph.packages[version.package];
                     let (fix, members, dependencies) = match &version.cause {
                         Cause::Newest => (Value::Null, Vec::new(), Vec::new()),
-                        Cause::Deeper => (json!("deeper"), Vec::new(), Vec::new()),
+                        Cause::Deeper { .. } => (json!("deeper"), Vec::new(), Vec::new()),
                         Cause::Fixable { members, dependencies } => {
                             let kind = if dependencies.is_empty() { "workspace" } else { "direct_dependency" };
                             let upgrade = dependencies
                                 .iter()
                                 .map(|&d| {
-                                    let release = analysis.releases.get(&d);
+                                    let release = analysis.releases.get(&(d, version.package));
+                                    let (action, newer, requirement) = match release {
+                                        Some(Release::Update(v)) => ("cargo_update", json!(v), Value::Null),
+                                        Some(Release::Upgrade(v)) => ("edit_manifest", json!(v), Value::Null),
+                                        Some(Release::StillNeeds { release, requirement }) => {
+                                            ("held_back", json!(release), json!(requirement))
+                                        }
+                                        Some(Release::NotRegistry) => ("not_in_index", Value::Null, Value::Null),
+                                        Some(Release::Unknown) | None => ("unknown", Value::Null, Value::Null),
+                                    };
                                     json!({
                                         "name": graph.packages[d].name,
                                         "version": graph.packages[d].version,
-                                        "newer_release": match release {
-                                            Some(Release::Newer(version)) => json!(version),
-                                            _ => Value::Null,
-                                        },
-                                        "index_checked": matches!(release, Some(Release::Newer(_) | Release::Latest)),
+                                        "action": action,
+                                        "release": newer,
+                                        "still_requires": requirement,
+                                        "index_checked": release.is_some_and(Release::checked),
                                     })
                                 })
                                 .collect();
@@ -471,6 +521,10 @@ pub(super) fn document(analysis: &Analysis) -> Value {
                         "dev_only": version.dev_only,
                         "path": list(&version.path),
                         "dependents": list(&version.dependents),
+                        "needed_deeper_by": match &version.cause {
+                            Cause::Deeper { through } => list(through),
+                            _ => Vec::new(),
+                        },
                         "fix": fix,
                         "raise_requirement_in": if path_dependency { Vec::new() } else { members.clone() },
                         "path_dependency_of": if path_dependency { members } else { Vec::new() },
