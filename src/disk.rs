@@ -5,6 +5,10 @@ use std::fs::{self, Metadata};
 use std::io;
 use std::path::{Path, PathBuf};
 
+/// Files that allocate less than this are not checked for shared data blocks.
+#[cfg(unix)]
+const SHARED_BLOCKS_MIN_BYTES: u64 = 4096;
+
 /// A directory entry returned by [`Walker::children`].
 #[derive(Debug, Clone)]
 pub struct Child {
@@ -14,11 +18,14 @@ pub struct Child {
     pub is_dir: bool,
 }
 
-/// Measures disk usage and remembers hard linked files so each is counted once.
+/// Measures disk usage. Hard linked files and files that share data blocks through
+/// copy-on-write are counted once.
 #[derive(Debug, Default)]
 pub struct Walker {
     #[cfg_attr(not(unix), allow(dead_code))]
     linked: HashSet<(u64, u64)>,
+    #[cfg_attr(not(unix), allow(dead_code))]
+    shared: HashSet<(u64, u64)>,
     unreadable: u64,
 }
 
@@ -59,7 +66,7 @@ impl Walker {
     /// Bytes allocated by the entry `path` itself, without anything below it.
     pub fn own(&mut self, path: &Path) -> u64 {
         match fs::symlink_metadata(path) {
-            Ok(meta) => self.cost(&meta),
+            Ok(meta) => self.cost(path, &meta),
             Err(err) => {
                 self.note(&err);
                 0
@@ -79,7 +86,7 @@ impl Walker {
     }
 
     fn entry(&mut self, path: &Path, meta: &Metadata) -> u64 {
-        let mut total = self.cost(meta);
+        let mut total = self.cost(path, meta);
         if !meta.is_dir() {
             return total;
         }
@@ -106,21 +113,133 @@ impl Walker {
         }
     }
 
+    /// Allocated bytes of one entry, not counting what an entry seen before already accounts for.
+    ///
+    /// shortcut: sharing is detected through the first data block of each file only, upgrade
+    /// when partially shared files need exact accounting.
     #[cfg(unix)]
-    fn cost(&mut self, meta: &Metadata) -> u64 {
+    fn cost(&mut self, path: &Path, meta: &Metadata) -> u64 {
         use std::os::unix::fs::MetadataExt;
 
-        if meta.nlink() > 1 && !meta.is_dir() && !self.linked.insert((meta.dev(), meta.ino())) {
+        let allocated = meta.blocks() * 512;
+        if meta.is_dir() {
+            return allocated;
+        }
+        if meta.nlink() > 1 && !self.linked.insert((meta.dev(), meta.ino())) {
             return 0;
         }
-        meta.blocks() * 512
+        if meta.is_file() && allocated >= SHARED_BLOCKS_MIN_BYTES {
+            if let Some(block) = physical::first_shared_block(path) {
+                if !self.shared.insert((meta.dev(), block)) {
+                    return 0;
+                }
+            }
+        }
+        allocated
     }
 
     /// shortcut: reports the logical size and counts every hard link, upgrade when the stable
     /// standard library exposes file identifiers on Windows.
     #[cfg(not(unix))]
-    fn cost(&mut self, meta: &Metadata) -> u64 {
+    fn cost(&mut self, _path: &Path, meta: &Metadata) -> u64 {
         if meta.is_dir() { 0 } else { meta.len() }
+    }
+}
+
+/// Identification of data blocks that several files share.
+#[cfg(target_os = "macos")]
+mod physical {
+    use std::fs::File;
+    use std::os::fd::AsRawFd;
+    use std::path::Path;
+
+    /// Device address of the first data block of the file. Clones return the same address.
+    pub fn first_shared_block(path: &Path) -> Option<u64> {
+        let file = File::open(path).ok()?;
+        let mut info = libc::log2phys {
+            l2p_flags: 0,
+            l2p_contigbytes: 0,
+            l2p_devoffset: 0,
+        };
+        // SAFETY: the descriptor is open and `info` is a valid `log2phys` for the whole call.
+        let status = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_LOG2PHYS, &mut info) };
+        (status != -1).then_some(info.l2p_devoffset as u64)
+    }
+}
+
+/// Identification of data blocks that several files share.
+#[cfg(target_os = "linux")]
+mod physical {
+    use std::fs::File;
+    use std::os::fd::AsRawFd;
+    use std::path::Path;
+
+    /// Request number of `FS_IOC_FIEMAP`.
+    const FS_IOC_FIEMAP: u32 = 0xC020_660B;
+    /// Flag of an extent whose blocks belong to several files.
+    const FIEMAP_EXTENT_SHARED: u32 = 0x2000;
+
+    #[repr(C)]
+    struct Extent {
+        logical: u64,
+        physical: u64,
+        length: u64,
+        reserved64: [u64; 2],
+        flags: u32,
+        reserved: [u32; 3],
+    }
+
+    #[repr(C)]
+    struct Request {
+        start: u64,
+        length: u64,
+        flags: u32,
+        mapped_extents: u32,
+        extent_count: u32,
+        reserved: u32,
+        extents: [Extent; 1],
+    }
+
+    /// Physical address of the first extent of the file when that extent is shared with other files.
+    pub fn first_shared_block(path: &Path) -> Option<u64> {
+        let file = File::open(path).ok()?;
+        let mut request = Request {
+            start: 0,
+            length: u64::MAX,
+            flags: 0,
+            mapped_extents: 0,
+            extent_count: 1,
+            reserved: 0,
+            extents: [Extent {
+                logical: 0,
+                physical: 0,
+                length: 0,
+                reserved64: [0; 2],
+                flags: 0,
+                reserved: [0; 3],
+            }],
+        };
+        // SAFETY: the descriptor is open and `request` matches the layout of `struct fiemap`
+        // followed by room for the one extent it announces.
+        let status = unsafe {
+            libc::ioctl(
+                file.as_raw_fd(),
+                FS_IOC_FIEMAP as libc::Ioctl,
+                &mut request as *mut Request,
+            )
+        };
+        let extent = &request.extents[0];
+        (status == 0 && request.mapped_extents > 0 && extent.flags & FIEMAP_EXTENT_SHARED != 0)
+            .then_some(extent.physical)
+    }
+}
+
+#[cfg(all(unix, not(any(target_os = "macos", target_os = "linux"))))]
+mod physical {
+    use std::path::Path;
+
+    pub fn first_shared_block(_path: &Path) -> Option<u64> {
+        None
     }
 }
 
@@ -151,6 +270,30 @@ mod tests {
         let size = Walker::new().size(dir.path());
         assert!(size >= 1_000_000, "size was {size}");
         assert!(size < 1_100_000, "size was {size}");
+    }
+
+    #[test]
+    fn counts_cloned_files_once_and_plain_copies_twice() {
+        use crate::clone::{Stats, clone_path};
+
+        let dir = tempfile::tempdir().unwrap();
+        let original = dir.path().join("original");
+        fs::create_dir(&original).unwrap();
+        fs::write(original.join("data"), vec![7u8; 2_000_000]).unwrap();
+        let copy = dir.path().join("copy");
+        let mut stats = Stats::default();
+        clone_path(&original, &copy, &mut stats).unwrap();
+
+        let mut walker = Walker::new();
+        let first = walker.size(&original);
+        let second = walker.size(&copy);
+
+        assert!(first >= 2_000_000, "first was {first}");
+        if stats.cloned_bytes > 0 {
+            assert!(second < 1_000_000, "second was {second}");
+        } else {
+            assert!(second >= 2_000_000, "second was {second}");
+        }
     }
 
     #[test]
