@@ -271,8 +271,9 @@ fn has_local_source(paths: &[PathBuf]) -> bool {
             .any(|source| !source.is_absolute() || !layout::is_external_source(source))
 }
 
-/// The dep-info files of one path of a unit, a file of the legacy layout or the `out`
-/// directory of a unit of layout v2.
+/// The dep-info files of one path of a unit: the file itself in the legacy `deps` directory,
+/// or the files directly in a directory (the legacy build script directory) or in its `out`
+/// directory (layout v2).
 fn dep_info_files(path: &Path) -> Vec<PathBuf> {
     let is_dep_info = |candidate: &Path| candidate.extension().is_some_and(|ext| ext == "d");
     if path.is_file() {
@@ -282,11 +283,12 @@ fn dep_info_files(path: &Path) -> Vec<PathBuf> {
             Vec::new()
         };
     }
-    std::fs::read_dir(path.join("out"))
-        .into_iter()
+    [path.to_path_buf(), path.join("out")]
+        .iter()
+        .flat_map(|dir| std::fs::read_dir(dir).into_iter())
         .flat_map(|entries| entries.filter_map(Result::ok))
         .map(|entry| entry.path())
-        .filter(|candidate| is_dep_info(candidate))
+        .filter(|candidate| candidate.is_file() && is_dep_info(candidate))
         .collect()
 }
 
@@ -819,6 +821,42 @@ mod tests {
                 .join(format!("debug/build/helper/{HASH}"))
                 .exists()
         );
+    }
+
+    #[test]
+    fn clones_legacy_build_script_units_whose_sources_are_in_the_registry() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("source");
+        let destination = temp.path().join("destination");
+        let registry = temp
+            .path()
+            .join(".cargo/registry/src/index/serde-1.0.0/build.rs");
+        write(
+            &source,
+            &format!("debug/build/serde-{HASH}/build_script_build-{HASH}"),
+            2_000,
+        );
+        fs::write(
+            source.join(format!(
+                "debug/build/serde-{HASH}/build_script_build-{HASH}.d"
+            )),
+            format!("build_script_build-{HASH}: {}\n", registry.display()),
+        )
+        .unwrap();
+        let fingerprint = source.join(format!("debug/.fingerprint/serde-{HASH}"));
+        fs::create_dir_all(&fingerprint).unwrap();
+        fs::write(
+            fingerprint.join("build-script-build-script-build.json"),
+            r#"{"local":[{"CheckDepInfo":{"dep_info":"x","checksum":false}}]}"#,
+        )
+        .unwrap();
+
+        let mut summary = Summary::default();
+        let actions = plan(&dirs(&source, &[]), &dirs(&destination, &[]), &mut summary).unwrap();
+
+        assert_eq!(summary.units, 1, "{:?}", summary.local_packages);
+        assert!(summary.local_packages.is_empty());
+        assert!(!actions.is_empty());
     }
 
     #[test]
