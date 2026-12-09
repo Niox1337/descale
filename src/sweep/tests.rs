@@ -155,6 +155,10 @@ impl Fixture {
             local: BTreeSet::from(["app".to_owned()]),
             package_roots: BTreeSet::from([self.worktree.clone()]),
             configured: vec![self.target.clone()],
+            worktrees: vec![self.worktree.clone()],
+            other_roots: BTreeSet::new(),
+            nested_incomplete: None,
+            siblings_incomplete: None,
         }
     }
 
@@ -348,6 +352,36 @@ fn a_build_directory_shared_with_a_nested_workspace_keeps_its_dependencies() {
         "{:?}",
         sweep.obsolete_skipped
     );
+}
+
+#[test]
+fn a_search_for_other_workspaces_that_gave_up_keeps_what_it_could_not_rule_out() {
+    let fixture = Fixture::new();
+    let mut graph = fixture.graph();
+    graph.siblings_incomplete = Some("too many directories beside the worktrees".to_owned());
+
+    // The build directory of the worktree itself cannot be shared with a checkout beside it.
+    let private = fixture.plan(Some(&graph));
+    assert_eq!(obsolete_crates(&private), ["itoa 0.9.0", "serde 1.0.1"]);
+
+    // A workspace below the worktree can use any directory.
+    graph.nested_incomplete = Some("the worktree holds too many directories".to_owned());
+    let sweep = fixture.plan(Some(&graph));
+    assert!(first_paths(&sweep, Category::Obsolete).is_empty());
+    assert_eq!(sweep.obsolete_skipped.len(), 1);
+
+    // A directory outside the worktrees can be shared with a checkout beside them.
+    graph.nested_incomplete = None;
+    let shared = fixture.base.join("shared");
+    fs::rename(&fixture.target, &shared).unwrap();
+    let dir = Scanned {
+        path: shared,
+        worktree: fixture.worktree.clone(),
+        targets: Vec::new(),
+    };
+    let sweep = fixture.plan_dir(&dir, Some(&graph));
+    assert!(first_paths(&sweep, Category::Obsolete).is_empty());
+    assert_eq!(sweep.obsolete_skipped.len(), 1);
 }
 
 #[test]

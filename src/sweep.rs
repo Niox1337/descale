@@ -24,6 +24,7 @@ use crate::context::{Context, Outcome};
 use crate::disk::Walker;
 use crate::error::Error;
 use crate::layout::{self, UnitKey};
+use crate::neighbours;
 use crate::orphans::{self, Certainty, lenient_canonical};
 use crate::render::Skipped;
 use crate::worktree::{self, Worktree};
@@ -129,6 +130,9 @@ pub struct Sweep {
     pub include_unmatched: bool,
     /// Worktrees whose build directories were swept.
     pub worktrees: Vec<PathBuf>,
+    /// Other Cargo workspaces, such as clones and nested workspaces, whose builds count as in
+    /// use because they may share the build directories.
+    pub other_workspaces: Vec<PathBuf>,
     pub items: Vec<Item>,
     /// Why obsolete dependency builds were not looked for at all.
     pub obsolete_disabled: Vec<String>,
@@ -270,7 +274,25 @@ fn plan(dir: &Path, options: &Options) -> Result<Sweep, Error> {
             worktree.path.display()
         ));
     }
-    let present: Vec<&Worktree> = worktrees.iter().filter(|w| w.path.is_dir()).collect();
+    // A worktree moved with plain `mv` is still listed under its old path. It counts at the
+    // place it is now, and nothing that belongs to it is treated as left behind.
+    let moved = neighbours::find_moved(dir, &worktrees);
+    let (known, moved_worktrees) = neighbours::relocate(&worktrees, &moved);
+    for moved in &moved {
+        sweep.skipped.push(Skipped {
+            path: moved.old.clone(),
+            reason: format!(
+                "git lists it but the worktree was moved to {}, it counts there, run `git worktree repair {}` to tell git",
+                moved.new.display(),
+                moved.new.display()
+            ),
+        });
+    }
+    let present: Vec<&Worktree> = worktrees
+        .iter()
+        .filter(|w| w.path.is_dir())
+        .chain(&moved_worktrees)
+        .collect();
     let live = resolve_all(&present);
     let mut configured = Vec::new();
     let mut scanned: Vec<Scanned> = Vec::new();
@@ -335,10 +357,31 @@ fn plan(dir: &Path, options: &Options) -> Result<Sweep, Error> {
         }
     }
 
-    let graph = sweep
-        .obsolete_disabled
-        .is_empty()
-        .then(|| Graph::new(&live, &configured));
+    let graph = sweep.obsolete_disabled.is_empty().then(|| {
+        let present: Vec<PathBuf> = live
+            .iter()
+            .map(|entry| entry.worktree.path.clone())
+            .collect();
+        let outside = distinct.iter().any(|dir| {
+            !present
+                .iter()
+                .any(|path| dir.path.starts_with(lenient_canonical(path)))
+        });
+        let others = neighbours::find_others(&known, &present, outside);
+        let canonical: Vec<PathBuf> = present.iter().map(|path| lenient_canonical(path)).collect();
+        sweep.other_workspaces = others
+            .roots
+            .iter()
+            .filter(|root| !canonical.contains(root))
+            .cloned()
+            .collect();
+        let mut graph = Graph::new(&live, &configured, &canonical, &others);
+        // What was built where a worktree used to be belongs to the worktree where it is now.
+        graph
+            .other_roots
+            .extend(moved.iter().map(|moved| lenient_canonical(&moved.old)));
+        graph
+    });
     let cutoff = SystemTime::now().checked_sub(Duration::from_secs(
         options.max_age.saturating_mul(SECONDS_PER_DAY),
     ));
@@ -364,7 +407,7 @@ fn plan(dir: &Path, options: &Options) -> Result<Sweep, Error> {
 
     measure(&swept, &mut sweep.items, &mut walker);
 
-    for orphan in orphans::find(&worktrees, &configured, &mut walker) {
+    for orphan in orphans::find(&known, &configured, &mut walker) {
         let profiles = layout::profile_roots(&orphan.path);
         if let Err(busy) = lock::lock_existing(&profiles) {
             sweep.locked.push((orphan.path.clone(), busy.reason()));
@@ -451,10 +494,25 @@ struct Graph {
     package_roots: BTreeSet<PathBuf>,
     /// Canonical build and target directories of the worktrees, which hold generated sources.
     configured: Vec<PathBuf>,
+    /// Canonical directories of the worktrees.
+    worktrees: Vec<PathBuf>,
+    /// Canonical directories of other Cargo workspaces whose `Cargo.lock` counts.
+    other_roots: BTreeSet<PathBuf>,
+    /// Why every other workspace below the worktrees could not be looked for.
+    nested_incomplete: Option<String>,
+    /// Why other workspaces beside the worktrees could not all be looked for.
+    siblings_incomplete: Option<String>,
 }
 
 impl Graph {
-    fn new(live: &[Live<'_>], configured: &[PathBuf]) -> Self {
+    /// The graph of the `live` worktrees, which `worktrees` lists by canonical directory,
+    /// together with everything the `Cargo.lock` files of the `others` list.
+    fn new(
+        live: &[Live<'_>],
+        configured: &[PathBuf],
+        worktrees: &[PathBuf],
+        others: &neighbours::Others,
+    ) -> Self {
         let mut graph = Graph {
             live: BTreeSet::new(),
             names: BTreeSet::new(),
@@ -465,7 +523,20 @@ impl Graph {
                 .iter()
                 .map(|dir| lenient_canonical(dir))
                 .collect(),
+            worktrees: worktrees.to_vec(),
+            other_roots: others.roots.clone(),
+            nested_incomplete: others.nested_incomplete.clone(),
+            siblings_incomplete: others.siblings_incomplete.clone(),
         };
+        for package in &others.packages {
+            graph.names.insert(package.name.clone());
+            if package.local {
+                graph.local.insert(package.name.clone());
+            }
+            graph
+                .live
+                .insert((package.name.clone(), package.version.clone()));
+        }
         for packages in live.iter().filter_map(|entry| entry.packages.as_ref().ok()) {
             graph.live.extend(packages.live.iter().cloned());
             graph.names.extend(packages.names.iter().cloned());
@@ -487,7 +558,12 @@ impl Graph {
     /// Whether a canonical local source file belongs to a package of the worktrees, judged by
     /// the nearest directory above it that holds a `Cargo.toml`. `manifests` caches lookups.
     fn owns(&self, source: &Path, manifests: &mut HashMap<PathBuf, bool>) -> bool {
-        if self.configured.iter().any(|dir| source.starts_with(dir)) {
+        if self
+            .configured
+            .iter()
+            .chain(&self.other_roots)
+            .any(|dir| source.starts_with(dir))
+        {
             return true;
         }
         for dir in source.ancestors().skip(1) {
@@ -665,6 +741,16 @@ fn ownership(
     profiles: &BTreeMap<String, BTreeMap<UnitKey, (String, UnitFacts)>>,
     versions: &BTreeMap<String, BTreeMap<UnitKey, String>>,
 ) -> Result<(), String> {
+    if let Some(reason) = &graph.nested_incomplete {
+        return Err(reason.clone());
+    }
+    let shared = !graph
+        .worktrees
+        .iter()
+        .any(|path| dir.path.starts_with(path));
+    if let (true, Some(reason)) = (shared, &graph.siblings_incomplete) {
+        return Err(reason.clone());
+    }
     for (profile, units) in profiles {
         for key in units.keys() {
             let name = key.name.replace('-', "_");

@@ -145,7 +145,7 @@ fn sweeps_old_builds_and_keeps_every_worktree_fresh() {
 }
 
 #[test]
-fn keeps_optional_dependencies_moved_worktrees_and_checks_beside_a_docs_worktree() {
+fn keeps_optional_dependencies_and_recently_used_builds_and_checks_beside_a_docs_worktree() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
     registry_like_dependency(root, "0.1.0");
@@ -177,7 +177,7 @@ fn keeps_optional_dependencies_moved_worktrees_and_checks_beside_a_docs_worktree
     );
     target_dir(&moved, "moved");
     run("cargo", &moved, &["build", "-q", "--offline"]);
-    fs::rename(&moved, root.join("repo-moved-elsewhere")).unwrap();
+    fs::remove_dir_all(&moved).unwrap();
 
     let docs = root.join("repo-docs");
     git(
@@ -229,4 +229,184 @@ fn keeps_optional_dependencies_moved_worktrees_and_checks_beside_a_docs_worktree
     let text = descale(&repo, &["cache", "sweep", "--yes", "--max-age", "1"]);
     assert!(text.contains("recently used, kept"), "{text}");
     assert!(root.join("targets/moved").is_dir());
+}
+
+/// Points the builds of `worktree` at one build directory, like a global `CARGO_TARGET_DIR`.
+fn shared_target(worktree: &Path, target: &Path) {
+    fs::create_dir_all(worktree.join(".cargo")).unwrap();
+    fs::write(
+        worktree.join(".cargo/config.toml"),
+        format!("[build]\ntarget-dir = {:?}\n", target.display().to_string()),
+    )
+    .unwrap();
+}
+
+fn dry_run(repo: &Path) -> serde_json::Value {
+    let plan = descale(
+        repo,
+        &["cache", "sweep", "--dry-run", "--json", "--max-age", "0"],
+    );
+    serde_json::from_str(&plan).unwrap()
+}
+
+fn category_items(plan: &serde_json::Value, name: &str) -> Vec<serde_json::Value> {
+    plan["categories"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["name"] == name)
+        .unwrap()["items"]
+        .as_array()
+        .unwrap()
+        .clone()
+}
+
+fn obsolete_versions(plan: &serde_json::Value) -> Vec<String> {
+    category_items(plan, "obsolete_dependencies")
+        .iter()
+        .map(|item| item["version"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[test]
+fn keeps_the_builds_of_a_clone_that_shares_the_build_directory() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    registry_like_dependency(root, "0.1.0");
+    registry_like_dependency(root, "0.2.0");
+    let repo = sample_repo(root);
+    let shared = root.join("shared-target");
+    shared_target(&repo, &shared);
+    use_dependency(&repo, "0.1.0");
+    git(&repo, &["commit", "-q", "-a", "-m", "use dep 0.1.0"]);
+    let clone = root.join("clone");
+    git(
+        root,
+        &[
+            "clone",
+            "-q",
+            repo.to_str().unwrap(),
+            clone.to_str().unwrap(),
+        ],
+    );
+    shared_target(&clone, &shared);
+    run("cargo", &clone, &["build", "-q", "--offline"]);
+    // The repository builds last, so its final artifacts are the only ones left to look at.
+    use_dependency(&repo, "0.2.0");
+    run("cargo", &repo, &["build", "-q", "--offline"]);
+
+    let plan = dry_run(&repo);
+    assert_eq!(plan["categories"].as_array().unwrap().len(), 3, "{plan:#}");
+    assert!(obsolete_versions(&plan).is_empty(), "{plan:#}");
+
+    // Once the clone moves on, the old build is stale.
+    use_dependency(&clone, "0.2.0");
+    run("cargo", &clone, &["build", "-q", "--offline"]);
+    let plan = dry_run(&repo);
+    assert!(
+        obsolete_versions(&plan)
+            .iter()
+            .all(|version| version == "0.1.0"),
+        "{plan:#}"
+    );
+    assert!(!obsolete_versions(&plan).is_empty(), "{plan:#}");
+}
+
+#[test]
+fn keeps_the_builds_of_a_nested_workspace_that_shares_the_build_directory() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    registry_like_dependency(root, "0.1.0");
+    registry_like_dependency(root, "0.2.0");
+    let repo = sample_repo(root);
+    shared_target(&repo, &root.join("shared-target"));
+    use_dependency(&repo, "0.2.0");
+    let tool = repo.join("tools/gen");
+    fs::create_dir_all(tool.join("src")).unwrap();
+    fs::write(
+        tool.join("Cargo.toml"),
+        "[package]\nname = \"gen\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[workspace]\n\n\
+         [dependencies]\ndep = { path = \"../../../registry/src/local/dep-0.1.0\" }\n",
+    )
+    .unwrap();
+    fs::write(
+        tool.join("src/lib.rs"),
+        "pub fn value() -> u32 { dep::value() }\n",
+    )
+    .unwrap();
+    // Only the dependency of the tool stays behind, nothing names the tool or its sources.
+    run("cargo", &tool, &["check", "-q", "--offline"]);
+    run("cargo", &tool, &["clean", "-q", "-p", "gen"]);
+    run("cargo", &repo, &["build", "-q", "--offline"]);
+
+    let plan = dry_run(&repo);
+    assert!(obsolete_versions(&plan).is_empty(), "{plan:#}");
+}
+
+#[test]
+fn keeps_everything_of_a_worktree_that_was_moved_with_mv() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    registry_like_dependency(root, "0.1.0");
+    registry_like_dependency(root, "0.2.0");
+    let repo = sample_repo(root);
+    let shared = root.join("targets/shared");
+    shared_target(&repo, &shared);
+    use_dependency(&repo, "0.2.0");
+    run("cargo", &repo, &["build", "-q", "--offline"]);
+    let feature = root.join("repo-feature");
+    git(
+        &repo,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            feature.to_str().unwrap(),
+            "-b",
+            "feature",
+        ],
+    );
+    shared_target(&feature, &shared);
+    use_dependency(&feature, "0.1.0");
+    run("cargo", &feature, &["build", "-q", "--offline"]);
+    let separate = root.join("repo-separate");
+    git(
+        &repo,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            separate.to_str().unwrap(),
+            "-b",
+            "separate",
+        ],
+    );
+    target_dir(&separate, "separate");
+    run("cargo", &separate, &["build", "-q", "--offline"]);
+
+    let elsewhere = root.join("moved/deeper");
+    fs::create_dir_all(&elsewhere).unwrap();
+    fs::rename(&feature, elsewhere.join("repo-feature")).unwrap();
+    fs::rename(&separate, root.join("moved/repo-separate")).unwrap();
+
+    let plan = dry_run(&repo);
+    assert!(obsolete_versions(&plan).is_empty(), "{plan:#}");
+    assert!(
+        category_items(&plan, "removed_worktrees").is_empty(),
+        "{plan:#}"
+    );
+    let skipped = plan["skipped"].to_string();
+    assert!(skipped.contains("git worktree repair"), "{plan:#}");
+
+    descale(&repo, &["cache", "sweep", "--yes", "--max-age", "0"]);
+    assert!(root.join("targets/separate").is_dir());
+    let builds = fs::read_dir(root.join("targets/shared/debug/deps"))
+        .unwrap()
+        .filter_map(Result::ok)
+        .filter(|entry| {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            name.starts_with("libdep-") && name.ends_with(".rlib")
+        })
+        .count();
+    assert_eq!(builds, 2, "both builds of dep must stay");
 }

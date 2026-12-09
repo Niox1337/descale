@@ -14,6 +14,9 @@ use crate::ui::{Styles, display_path, format_bytes, table};
 /// Rows listed per category before the rest is summed up.
 const MAX_ROWS: usize = 10;
 
+/// Other Cargo workspaces named in a note before the rest is counted.
+const MAX_WORKSPACES: usize = 3;
+
 fn plural(count: usize, one: &str, many: &str) -> String {
     format!("{count} {}", if count == 1 { one } else { many })
 }
@@ -80,6 +83,29 @@ pub fn plan_text(sweep: &Sweep, home: Option<&Path>, color: bool) -> String {
         notes.push(format!(
             "Obsolete dependency builds were not looked for because {}.",
             sweep.obsolete_disabled.join(" and ")
+        ));
+    }
+    if !sweep.other_workspaces.is_empty() && sweep.obsolete_disabled.is_empty() {
+        let shown: Vec<String> = sweep
+            .other_workspaces
+            .iter()
+            .take(MAX_WORKSPACES)
+            .map(|path| display_path(path, home))
+            .collect();
+        let more = sweep.other_workspaces.len().saturating_sub(MAX_WORKSPACES);
+        notes.push(format!(
+            "Builds of {} that may share the build directories count as in use: {}{}.",
+            plural(
+                sweep.other_workspaces.len(),
+                "other Cargo workspace",
+                "other Cargo workspaces"
+            ),
+            shown.join(", "),
+            if more > 0 {
+                format!(" and {more} more")
+            } else {
+                String::new()
+            }
         ));
     }
     for (dir, reason) in &sweep.obsolete_skipped {
@@ -513,6 +539,11 @@ pub fn json(sweep: &Sweep) -> String {
         "max_age_days": sweep.max_age,
         "include_unmatched": sweep.include_unmatched,
         "worktrees": sweep.worktrees.iter().map(|path| plain(path)).collect::<Vec<_>>(),
+        "other_workspaces": sweep
+            .other_workspaces
+            .iter()
+            .map(|path| plain(path))
+            .collect::<Vec<_>>(),
         "categories": categories,
         "found_bytes": sweep.selected_bytes(),
         "removed_bytes": sweep.removed().map(|item| item.freed).sum::<u64>(),
