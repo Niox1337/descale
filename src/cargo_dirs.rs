@@ -419,6 +419,8 @@ pub struct LocalPackages {
     pub names: BTreeSet<String>,
     /// Directories that hold the manifests of those packages.
     pub dirs: Vec<PathBuf>,
+    /// The same directories by package name, for packages that share a name.
+    pub roots: std::collections::BTreeMap<String, Vec<PathBuf>>,
 }
 
 fn parse_local_packages(json: &[u8], root: &Path) -> Result<LocalPackages, Error> {
@@ -440,10 +442,12 @@ fn parse_local_packages(json: &[u8], root: &Path) -> Result<LocalPackages, Error
         if let (true, true, Some(name)) =
             (local, inside, package.get("name").and_then(Value::as_str))
         {
-            found.names.insert(name.replace('-', "_"));
+            let name = name.replace('-', "_");
             if let Some(dir) = manifest.as_deref().and_then(Path::parent) {
                 found.dirs.push(dir.to_path_buf());
+                found.roots.entry(name.clone()).or_default().push(dir.to_path_buf());
             }
+            found.names.insert(name);
         }
     }
     Ok(found)
@@ -534,6 +538,10 @@ mod tests {
         assert_eq!(
             found.dirs,
             [PathBuf::from("/w/app"), PathBuf::from("/w/app/vendor/lib")]
+        );
+        assert_eq!(
+            found.roots["vendored_lib"],
+            [PathBuf::from("/w/app/vendor/lib")]
         );
     }
 
