@@ -30,6 +30,11 @@ pub struct Walker {
     #[cfg_attr(not(unix), allow(dead_code))]
     thorough: bool,
     unreadable: u64,
+    /// Files left uncounted because their first data block was counted before.
+    shared_repeats: u64,
+    /// Files counted although the file system marks their first data block as shared with
+    /// another file, which may lie outside everything measured.
+    counted_shared: u64,
 }
 
 impl Walker {
@@ -40,6 +45,18 @@ impl Walker {
     /// Number of entries that could not be inspected so far. Entries that vanish are not counted.
     pub fn unreadable(&self) -> u64 {
         self.unreadable
+    }
+
+    /// Number of files so far that were not counted because they share their first data
+    /// block with a file counted before.
+    pub fn shared_repeats(&self) -> u64 {
+        self.shared_repeats
+    }
+
+    /// Number of files so far that were counted although the file system reports their first
+    /// data blocks as shared with another file. Only Linux and macOS report this.
+    pub fn counted_shared(&self) -> u64 {
+        self.counted_shared
     }
 
     /// Lists the entries of a directory sorted by name, or nothing when it cannot be read.
@@ -184,7 +201,11 @@ impl Walker {
         if meta.is_file() && allocated >= minimum {
             if let Some(block) = physical::first_shared_block(path) {
                 if !self.shared.insert((meta.dev(), block)) {
+                    self.shared_repeats += 1;
                     return 0;
+                }
+                if physical::marked_shared(path) {
+                    self.counted_shared += 1;
                 }
             }
         }
@@ -202,9 +223,49 @@ impl Walker {
 /// Identification of data blocks that several files share.
 #[cfg(target_os = "macos")]
 mod physical {
+    use std::ffi::CString;
     use std::fs::File;
     use std::os::fd::AsRawFd;
+    use std::os::unix::ffi::OsStrExt;
     use std::path::Path;
+
+    /// Extended flag of a file that may share blocks with another file.
+    const EF_MAY_SHARE_BLOCKS: u64 = 0x1;
+
+    /// Whether the file system marks the file as possibly sharing blocks with another file.
+    pub fn marked_shared(path: &Path) -> bool {
+        #[repr(C, packed(4))]
+        struct Reply {
+            length: u32,
+            flags: u64,
+        }
+        let Ok(path) = CString::new(path.as_os_str().as_bytes()) else {
+            return false;
+        };
+        let mut request = libc::attrlist {
+            bitmapcount: libc::ATTR_BIT_MAP_COUNT,
+            reserved: 0,
+            commonattr: 0,
+            volattr: 0,
+            dirattr: 0,
+            fileattr: 0,
+            forkattr: libc::ATTR_CMNEXT_EXT_FLAGS,
+        };
+        let mut reply = Reply { length: 0, flags: 0 };
+        // SAFETY: `path` is a valid C string, `request` and `reply` are valid for the whole
+        // call and the size passed is the size of `reply`.
+        let status = unsafe {
+            libc::getattrlist(
+                path.as_ptr(),
+                (&mut request as *mut libc::attrlist).cast(),
+                (&mut reply as *mut Reply).cast(),
+                std::mem::size_of::<Reply>(),
+                libc::FSOPT_NOFOLLOW | libc::FSOPT_ATTR_CMN_EXTENDED,
+            )
+        };
+        let flags = reply.flags;
+        status == 0 && flags & EF_MAY_SHARE_BLOCKS != 0
+    }
 
     /// Device address of the first data block of the file. Clones return the same address.
     /// Files that start with a hole report a negative address and are not identified.
@@ -227,6 +288,12 @@ mod physical {
     use std::fs::File;
     use std::os::fd::AsRawFd;
     use std::path::Path;
+
+    /// [`first_shared_block`] only reports extents flagged as shared, so every file it
+    /// reports is marked.
+    pub fn marked_shared(_path: &Path) -> bool {
+        true
+    }
 
     /// Request number of `FS_IOC_FIEMAP`.
     const FS_IOC_FIEMAP: u32 = 0xC020_660B;
@@ -292,6 +359,10 @@ mod physical {
 mod physical {
     use std::path::Path;
 
+    pub fn marked_shared(_path: &Path) -> bool {
+        false
+    }
+
     pub fn first_shared_block(_path: &Path) -> Option<u64> {
         None
     }
@@ -345,6 +416,10 @@ mod tests {
         assert!(first >= 2_000_000, "first was {first}");
         if stats.cloned_bytes > 0 {
             assert!(second < 1_000_000, "second was {second}");
+            assert_eq!(walker.shared_repeats(), 1);
+            if cfg!(any(target_os = "macos", target_os = "linux")) {
+                assert_eq!(walker.counted_shared(), 1);
+            }
         } else {
             assert!(second >= 2_000_000, "second was {second}");
         }

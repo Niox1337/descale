@@ -83,7 +83,8 @@ pub enum CacheCommand {
         /// Remove without asking for confirmation.
         #[arg(long, short)]
         yes: bool,
-        /// Incremental data not touched for this many days counts as stale.
+        /// Incremental data and build directories of missing worktrees not touched for this
+        /// many days count as stale.
         #[arg(long, default_value_t = 14, value_name = "DAYS")]
         max_age: u64,
         /// Also remove leftover build directories whose sources are gone but that no worktree

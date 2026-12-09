@@ -169,8 +169,9 @@ impl Scanner<'_> {
                         match split_hash(&entry.name) {
                             Some(parts) => {
                                 let unit = legacy.entry(parts.hash.to_owned()).or_default();
-                                if !unit.named_by_directory && unit.name.is_none() {
-                                    unit.name = Some(parts.name.to_owned());
+                                let dep_info = parts.rest == ".d";
+                                if !unit.named_by_directory && (dep_info || unit.name.is_none()) {
+                                    unit.name = Some(artifact_crate_name(&parts).to_owned());
                                 }
                                 unit.paths.push(entry.path);
                             }
@@ -306,6 +307,23 @@ fn collect_profile_roots(dir: &Path, depth: usize, found: &mut Vec<PathBuf>) {
             collect_profile_roots(&child, depth + 1, found);
         }
     }
+}
+
+/// The crate name of a file in `deps`. Libraries carry a `lib` prefix that the crate name
+/// does not have, dep-info files and other artifacts carry the crate name as it is.
+fn artifact_crate_name<'a>(parts: &NameParts<'a>) -> &'a str {
+    const LIBRARY_EXTENSIONS: [&str; 5] = [".rlib", ".rmeta", ".so", ".dylib", ".a"];
+    let library = LIBRARY_EXTENSIONS.iter().any(|ext| parts.rest == *ext);
+    match parts.name.strip_prefix("lib") {
+        Some(name) if library && !name.is_empty() => name,
+        _ => parts.name,
+    }
+}
+
+/// Whether `dir`, followed if it is a symlink, looks like a profile directory such as
+/// `target/debug`.
+pub fn is_profile_dir(dir: &Path) -> bool {
+    fs::metadata(dir).is_ok_and(|meta| meta.is_dir()) && is_profile_root(dir)
 }
 
 fn is_profile_root(dir: &Path) -> bool {
@@ -528,6 +546,26 @@ mod tests {
         assert_eq!(compiled.0, "proc-macro2");
         assert!(compiled.1 >= 66_000 && compiled.1 < 66_000 + SLACK, "bytes were {}", compiled.1);
         assert!(usage.total >= 76_000);
+    }
+
+    #[test]
+    fn names_legacy_units_without_a_fingerprint_by_their_crate() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        write(root, &format!("debug/deps/libproc_macro2-{HASH_A}.rlib"), 6_000);
+        write(root, &format!("debug/deps/libproc_macro2-{HASH_A}.rmeta"), 1_000);
+        write(root, &format!("debug/deps/libsyn-{HASH_B}.rlib"), 6_000);
+        write(root, "debug/.cargo-lock", 0);
+
+        let usage = scan(root, &mut Walker::new());
+
+        assert_eq!(
+            unit_names(&usage),
+            [
+                ("debug".to_owned(), "proc_macro2".to_owned()),
+                ("debug".to_owned(), "syn".to_owned())
+            ]
+        );
     }
 
     #[test]

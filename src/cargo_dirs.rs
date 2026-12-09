@@ -56,39 +56,45 @@ fn error_message(stderr: &[u8]) -> String {
 /// Packages of the resolved dependency graph of one workspace.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Packages {
-    /// Every package of the graph as (name with `-` replaced by `_`, version).
+    /// Every package of the graph and of `Cargo.lock` as (name with `-` replaced by `_`,
+    /// version).
     pub live: BTreeSet<(String, String)>,
+    /// Names of every package of the graph and of `Cargo.lock`, with `-` replaced by `_`.
+    pub names: BTreeSet<String>,
     /// Names of the workspace packages with `-` replaced by `_`.
     pub workspace: BTreeSet<String>,
+    /// Names of the packages that are not from a registry or git repository, with `-`
+    /// replaced by `_`.
+    pub local: BTreeSet<String>,
     /// Directories of the packages that are not from a registry or git repository.
     pub local_roots: Vec<PathBuf>,
+    /// Directory that holds `Cargo.lock`.
+    pub workspace_root: PathBuf,
 }
 
-/// Asks Cargo for the resolved dependency graph of the workspace rooted at `workspace`.
+/// Asks Cargo for the resolved dependency graph of the workspace rooted at `workspace` and
+/// adds every package that `Cargo.lock` lists.
 ///
 /// Cargo runs offline and must not change `Cargo.lock`, so a graph that cannot be resolved
 /// from what is on disk is reported as an error. Cargo needs the manifests of all packages
 /// of every platform, and packages of other platforms are often not downloaded. In that case
 /// the graph is resolved again for the host platform only, which proves that `Cargo.lock`
-/// matches the manifests, and the packages of all platforms are read from `Cargo.lock`.
+/// matches the manifests. `cargo metadata` resolves the default features only, so packages
+/// behind optional features are missing from its output. `Cargo.lock` lists them, and every
+/// version it lists counts as used.
 pub fn resolve_packages(workspace: &Path) -> Result<Packages, Error> {
-    let complete = metadata(workspace, &["--offline", "--locked"]);
-    let Err(first) = complete else {
-        return complete.and_then(|json| parse_packages(&json));
+    let json = match metadata(workspace, &["--offline", "--locked"]) {
+        Ok(json) => json,
+        Err(first) => {
+            let host = host_triple(workspace).map_err(|_| first)?;
+            metadata(
+                workspace,
+                &["--offline", "--locked", "--filter-platform", host.as_str()],
+            )?
+        }
     };
-    let host = host_triple(workspace).map_err(|_| first)?;
-    let json = metadata(
-        workspace,
-        &["--offline", "--locked", "--filter-platform", host.as_str()],
-    )?;
     let mut packages = parse_packages(&json)?;
-    let value: Value = serde_json::from_slice(&json)
-        .map_err(|err| Error::Cargo(format!("unreadable cargo metadata output: {err}")))?;
-    let root = value
-        .get("workspace_root")
-        .and_then(Value::as_str)
-        .ok_or_else(|| Error::Cargo("cargo metadata reported no workspace root".to_owned()))?;
-    let lock_file = Path::new(root).join("Cargo.lock");
+    let lock_file = packages.workspace_root.join("Cargo.lock");
     let text = std::fs::read_to_string(&lock_file).map_err(|source| Error::Io {
         context: format!("failed to read {}", lock_file.display()),
         source,
@@ -97,23 +103,50 @@ pub fn resolve_packages(workspace: &Path) -> Result<Packages, Error> {
     if locked.is_empty() {
         return Err(Error::Cargo(format!("{} lists no packages", lock_file.display())));
     }
-    packages.live.extend(locked);
+    for package in locked {
+        packages.names.insert(package.name.clone());
+        if package.local {
+            packages.local.insert(package.name.clone());
+        }
+        packages.live.insert((package.name, package.version));
+    }
     Ok(packages)
 }
 
-/// Reads the (name, version) pairs of the `[[package]]` tables of a `Cargo.lock` file, with
-/// `-` in names replaced by `_`.
-fn parse_lock_file(text: &str) -> BTreeSet<(String, String)> {
-    let mut packages = BTreeSet::new();
-    let mut current: (Option<String>, Option<String>) = (None, None);
-    let mut finish = |current: &mut (Option<String>, Option<String>)| {
-        if let (Some(name), Some(version)) = std::mem::take(current) {
-            packages.insert((name.replace('-', "_"), version));
+/// A `[[package]]` table of `Cargo.lock`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct LockedPackage {
+    /// Name with `-` replaced by `_`.
+    name: String,
+    version: String,
+    /// The table has no `source`, so the package is a path package.
+    local: bool,
+}
+
+/// Reads the `[[package]]` tables of a `Cargo.lock` file.
+fn parse_lock_file(text: &str) -> Vec<LockedPackage> {
+    #[derive(Default)]
+    struct Table {
+        package: bool,
+        name: Option<String>,
+        version: Option<String>,
+        source: bool,
+    }
+    let mut packages = Vec::new();
+    let mut finish = |table: Table| {
+        if let (true, Some(name), Some(version)) = (table.package, table.name, table.version) {
+            packages.push(LockedPackage {
+                name: name.replace('-', "_"),
+                version,
+                local: !table.source,
+            });
         }
     };
+    let mut table = Table::default();
     for line in text.lines().map(str::trim) {
         if line.starts_with('[') {
-            finish(&mut current);
+            finish(std::mem::take(&mut table));
+            table.package = line == "[[package]]";
             continue;
         }
         let Some((key, value)) = line.split_once('=') else {
@@ -121,12 +154,13 @@ fn parse_lock_file(text: &str) -> BTreeSet<(String, String)> {
         };
         let value = value.trim().trim_matches('"').to_owned();
         match key.trim() {
-            "name" => current.0 = Some(value),
-            "version" => current.1 = Some(value),
+            "name" => table.name = Some(value),
+            "version" => table.version = Some(value),
+            "source" => table.source = true,
             _ => {}
         }
     }
-    finish(&mut current);
+    finish(table);
     packages
 }
 
@@ -173,12 +207,19 @@ fn parse_packages(json: &[u8]) -> Result<Packages, Error> {
             result.workspace.insert(name.clone());
         }
         if text("source").is_none() {
+            result.local.insert(name.clone());
             if let Some(dir) = text("manifest_path").and_then(|path| Path::new(path).parent()) {
                 result.local_roots.push(dir.to_path_buf());
             }
         }
+        result.names.insert(name.clone());
         result.live.insert((name, version.to_owned()));
     }
+    result.workspace_root = value
+        .get("workspace_root")
+        .and_then(Value::as_str)
+        .map(PathBuf::from)
+        .ok_or_else(|| Error::Cargo("cargo metadata reported no workspace root".to_owned()))?;
     Ok(result)
 }
 
@@ -416,12 +457,14 @@ mod tests {
             {"name":"my-app","version":"0.1.0","id":"path+file:///w#my-app@0.1.0","source":null,"manifest_path":"/w/Cargo.toml"},
             {"name":"serde","version":"1.0.200","id":"registry+x#serde@1.0.200","source":"registry+x","manifest_path":"/r/serde-1.0.200/Cargo.toml"},
             {"name":"proc-macro2","version":"1.0.86","id":"registry+x#proc-macro2@1.0.86","source":"registry+x","manifest_path":"/r/p/Cargo.toml"}
-        ],"workspace_members":["path+file:///w#my-app@0.1.0"],"target_directory":"/w/target","version":1}"#;
+        ],"workspace_members":["path+file:///w#my-app@0.1.0"],"workspace_root":"/w","target_directory":"/w/target","version":1}"#;
         let packages = parse_packages(json).unwrap();
         assert!(packages.live.contains(&("serde".to_owned(), "1.0.200".to_owned())));
         assert!(packages.live.contains(&("proc_macro2".to_owned(), "1.0.86".to_owned())));
         assert_eq!(packages.workspace.iter().collect::<Vec<_>>(), ["my_app"]);
         assert_eq!(packages.local_roots, [PathBuf::from("/w")]);
+        assert_eq!(packages.local.iter().collect::<Vec<_>>(), ["my_app"]);
+        assert_eq!(packages.names.len(), 3);
     }
 
     #[test]
@@ -442,10 +485,10 @@ name = "my-app"
 version = "0.1.0"
 "#;
         let packages = parse_lock_file(text);
-        let expected = [("my_app", "0.1.0"), ("proc_macro2", "1.0.86")];
-        assert_eq!(
-            packages.iter().map(|(n, v)| (n.as_str(), v.as_str())).collect::<Vec<_>>(),
-            expected
-        );
+        let summary: Vec<(&str, &str, bool)> = packages
+            .iter()
+            .map(|package| (package.name.as_str(), package.version.as_str(), package.local))
+            .collect();
+        assert_eq!(summary, [("proc_macro2", "1.0.86", false), ("my_app", "0.1.0", true)]);
     }
 }
