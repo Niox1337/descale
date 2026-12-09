@@ -522,6 +522,11 @@ fn incremental_data_used_after_planning_is_kept() {
 fn an_interrupted_unit_removal_takes_the_fingerprint_first_and_names_the_failing_entry() {
     use std::os::unix::fs::PermissionsExt;
 
+    // The superuser removes entries of a read-only directory.
+    // SAFETY: `geteuid` has no preconditions.
+    if unsafe { libc::geteuid() } == 0 {
+        return;
+    }
     let fixture = Fixture::new();
     let mut sweep = fixture.plan(Some(&fixture.graph()));
     let unit = fixture.target.join(format!("debug/build/serde/{OLD}"));
