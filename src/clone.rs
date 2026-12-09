@@ -43,6 +43,12 @@ pub fn clone_path(source: &Path, destination: &Path, stats: &mut Stats) -> io::R
     }
 }
 
+/// Whether the file system holding `path` can share data blocks between files, judged from the
+/// file system type without writing anything. `None` when the type is not known to either group.
+pub fn shares_blocks(path: &Path) -> Option<bool> {
+    platform::shares_blocks(path)
+}
+
 /// Sum of the file lengths below `path`, without following symlinks.
 pub fn tree_len(path: &Path) -> u64 {
     let Ok(meta) = fs::symlink_metadata(path) else {
@@ -140,6 +146,24 @@ mod platform {
     pub fn reflink(_input: &File, _output: &File) -> bool {
         false
     }
+
+    /// APFS clones files, the older HFS+ and the exFAT or FAT volumes do not.
+    pub fn shares_blocks(path: &Path) -> Option<bool> {
+        let path = CString::new(path.as_os_str().as_bytes()).ok()?;
+        // SAFETY: `statfs` fills the zeroed struct for a NUL terminated path.
+        let name = unsafe {
+            let mut stat: libc::statfs = std::mem::zeroed();
+            if libc::statfs(path.as_ptr(), &mut stat) != 0 {
+                return None;
+            }
+            std::ffi::CStr::from_ptr(stat.f_fstypename.as_ptr()).to_owned()
+        };
+        match name.to_str().ok()? {
+            "apfs" => Some(true),
+            "hfs" | "msdos" | "exfat" | "ntfs" | "smbfs" | "nfs" => Some(false),
+            _ => None,
+        }
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -157,6 +181,36 @@ mod platform {
         // SAFETY: both descriptors stay open for the duration of the call.
         unsafe { libc::ioctl(output.as_raw_fd(), libc::FICLONE, input.as_raw_fd()) == 0 }
     }
+
+    /// btrfs, XFS and bcachefs can share blocks (XFS only when made with reflink support, which
+    /// is the default today), the common file systems below cannot.
+    pub fn shares_blocks(path: &Path) -> Option<bool> {
+        use std::ffi::CString;
+        use std::os::unix::ffi::OsStrExt;
+        const BTRFS: i64 = 0x9123_683E;
+        const XFS: i64 = 0x5846_5342;
+        const BCACHEFS: i64 = 0xCA45_1A4E;
+        const EXT: i64 = 0xEF53;
+        const TMPFS: i64 = 0x0102_1994;
+        const OVERLAYFS: i64 = 0x794C_7630;
+        const NFS: i64 = 0x6969;
+        const VFAT: i64 = 0x4D44;
+        const EXFAT: i64 = 0x2011_BAB0;
+        let path = CString::new(path.as_os_str().as_bytes()).ok()?;
+        // SAFETY: `statfs` fills the zeroed struct for a NUL terminated path.
+        let kind = unsafe {
+            let mut stat: libc::statfs = std::mem::zeroed();
+            if libc::statfs(path.as_ptr(), &mut stat) != 0 {
+                return None;
+            }
+            stat.f_type as i64
+        };
+        match kind {
+            BTRFS | XFS | BCACHEFS => Some(true),
+            EXT | TMPFS | OVERLAYFS | NFS | VFAT | EXFAT => Some(false),
+            _ => None,
+        }
+    }
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
@@ -170,6 +224,10 @@ mod platform {
 
     pub fn reflink(_input: &File, _output: &File) -> bool {
         false
+    }
+
+    pub fn shares_blocks(_path: &Path) -> Option<bool> {
+        None
     }
 }
 
