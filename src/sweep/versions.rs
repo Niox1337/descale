@@ -275,7 +275,12 @@ mod tests {
         UnitFacts, build_script_dependencies, profile_versions, read_unit, registry_version,
     };
 
-    const REGISTRY: &str = "/home/u/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f";
+    /// Dep-info files only name absolute paths, which need a drive letter on Windows.
+    const REGISTRY: &str = if cfg!(windows) {
+        "C:/Users/u/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f"
+    } else {
+        "/home/u/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f"
+    };
 
     fn source(relative: &str) -> PathBuf {
         PathBuf::from(format!("{REGISTRY}/{relative}"))
