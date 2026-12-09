@@ -134,7 +134,7 @@ Cleans the build directories of all worktrees without a `cargo clean`:
 - dependency builds of crate versions that no worktree resolves to anymore,
 - build directories whose worktree git lists as missing or whose sources were deleted (the latter only with `--include-unmatched`).
 
-It keeps anything it cannot prove stale. Directories shared with other projects, units of unknown version, directories Cargo is using (checked through its lock files) and recently used leftovers are left alone. Without `--yes` it prints the plan and asks, without a terminal it refuses, `--dry-run` only lists. Reported sizes are allocated bytes, and the output says when blocks are shared with files outside the swept directories.
+It keeps anything it cannot prove stale. Directories shared with other projects, units of unknown version, directories Cargo is using (checked through its lock files) and recently used leftovers are left alone. The `Cargo.lock` files of nested workspaces inside a worktree and, for a build directory outside the worktrees such as a global `CARGO_TARGET_DIR`, of clones up to two levels beside the worktrees count as in use. A worktree moved with plain `mv` is found through its `.git` file and counts at its new place, run `git worktree repair` to tell git. A worktree that is gone from where git lists it and cannot be found nearby is treated as removed. Without `--yes` it prints the plan and asks, without a terminal it refuses, `--dry-run` only lists. Reported sizes are allocated bytes, and the output says when blocks are shared with files outside the swept directories.
 
 ### `descale cache why`
 
@@ -168,7 +168,7 @@ Experimental in 0.1.0. Verification catches changes that stop compiling but cann
 
 ## CI guardrails
 
-Every command prints one JSON document with `--json` (`{"command": ..., "schema": 1, ...}`, sizes in bytes, nothing else on standard output). With `--strict` a command that found something exits with status 2, errors exit with 1.
+Every command prints one JSON document with `--json` (`{"command": ..., "schema": 1, ...}`, sizes in bytes, nothing else on standard output). With `--strict` a command that found something exits with status 2, errors exit with 1. `cache sweep` counts only what it would remove, items it keeps on purpose are no finding.
 
 - `report` fails when more than 100 MB is duplicated or when build directories of missing worktrees take more than 100 MB. Change the limits with `--max-duplicated <SIZE>` and `--max-stale <SIZE>`, for example `--max-duplicated 0` to require fully seeded worktrees.
 - `deps` fails when a crate is compiled in several versions.
