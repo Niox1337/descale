@@ -241,6 +241,22 @@ fn shared_target(worktree: &Path, target: &Path) {
     .unwrap();
 }
 
+/// Counts the files below `dir` whose name `matches`, in whichever layout Cargo uses.
+fn count_files(dir: &Path, matches: &dyn Fn(&str) -> bool) -> usize {
+    fs::read_dir(dir)
+        .unwrap()
+        .filter_map(Result::ok)
+        .map(|entry| {
+            let path = entry.path();
+            if path.is_dir() {
+                count_files(&path, matches)
+            } else {
+                usize::from(matches(&entry.file_name().to_string_lossy()))
+            }
+        })
+        .sum()
+}
+
 fn dry_run(repo: &Path) -> serde_json::Value {
     let plan = descale(
         repo,
@@ -400,14 +416,9 @@ fn keeps_everything_of_a_worktree_that_was_moved_with_mv() {
 
     descale(&repo, &["cache", "sweep", "--yes", "--max-age", "0"]);
     assert!(root.join("targets/separate").is_dir());
-    let builds = fs::read_dir(root.join("targets/shared/debug/deps"))
-        .unwrap()
-        .filter_map(Result::ok)
-        .filter(|entry| {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            name.starts_with("libdep-") && name.ends_with(".rlib")
-        })
-        .count();
+    let builds = count_files(&root.join("targets/shared"), &|name| {
+        name.starts_with("libdep-") && name.ends_with(".rlib")
+    });
     assert_eq!(builds, 2, "both builds of dep must stay");
 }
 
