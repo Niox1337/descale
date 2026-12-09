@@ -309,8 +309,9 @@ pub fn seed_summary(summary: &Summary, home: Option<&Path>, color: bool) -> Stri
         let count = summary.local_packages.len();
         let _ = writeln!(
             out,
-            "  Left out {count} package{} that live in the worktree, Cargo recompiles {} anyway",
+            "  Left out {count} package{} that {} in the worktree, Cargo recompiles {} anyway",
             if count == 1 { "" } else { "s" },
+            if count == 1 { "lives" } else { "live" },
             if count == 1 { "it" } else { "them" }
         );
     }
