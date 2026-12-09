@@ -37,17 +37,97 @@ pub fn resolve(workspace: &Path) -> Result<BuildDirs, Error> {
             source,
         })?;
     if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let lines = || stderr.lines().map(str::trim).filter(|line| !line.is_empty());
-        let message = lines()
-            .find(|line| line.starts_with("error"))
-            .or_else(|| lines().last())
-            .unwrap_or("cargo metadata failed");
-        return Err(Error::Cargo(
-            message.strip_prefix("error: ").unwrap_or(message).to_owned(),
-        ));
+        return Err(Error::Cargo(error_message(&output.stderr)));
     }
     parse_metadata(&output.stdout)
+}
+
+/// The first error line Cargo printed, or its last line when none starts with `error`.
+fn error_message(stderr: &[u8]) -> String {
+    let stderr = String::from_utf8_lossy(stderr);
+    let lines = || stderr.lines().map(str::trim).filter(|line| !line.is_empty());
+    let message = lines()
+        .find(|line| line.starts_with("error"))
+        .or_else(|| lines().last())
+        .unwrap_or("cargo metadata failed");
+    message.strip_prefix("error: ").unwrap_or(message).to_owned()
+}
+
+/// Asks Cargo for the resolved dependency graph of the workspace that contains `dir`.
+///
+/// With `platform`, dependencies that do not apply to that target triple are left out.
+/// `--locked` makes Cargo fail instead of creating or updating `Cargo.lock`. The offline
+/// attempt comes first, the network is only used when it fails for another reason.
+pub fn resolve_graph(dir: &Path, platform: Option<&str>) -> Result<Value, Error> {
+    let attempt = |offline: bool| -> Result<Value, String> {
+        let mut command = Command::new("cargo");
+        command
+            .current_dir(dir)
+            .env("RUSTUP_AUTO_INSTALL", "0")
+            .args(["metadata", "--format-version", "1", "--locked"]);
+        if offline {
+            command.arg("--offline");
+        }
+        if let Some(platform) = platform {
+            command.args(["--filter-platform", platform]);
+        }
+        let output = command.output().map_err(|err| format!("failed to run cargo: {err}"))?;
+        if !output.status.success() {
+            return Err(error_message(&output.stderr));
+        }
+        serde_json::from_slice(&output.stdout)
+            .map_err(|err| format!("unreadable cargo metadata output: {err}"))
+    };
+    let lock_problem = |message: &str| message.contains("--locked");
+    let message = match attempt(true) {
+        Ok(value) => return Ok(value),
+        Err(message) if lock_problem(&message) => message,
+        Err(_) => match attempt(false) {
+            Ok(value) => return Ok(value),
+            Err(message) => message,
+        },
+    };
+    if lock_problem(&message) {
+        return Err(Error::Cargo(
+            "Cargo.lock is missing or out of date, and descale never writes it. Run `cargo check` to update it, then try again"
+                .to_owned(),
+        ));
+    }
+    Err(Error::Cargo(message))
+}
+
+/// The target triple of the host, as reported by the compiler that Cargo uses in `dir`.
+pub fn host_triple(dir: &Path) -> Result<String, Error> {
+    let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
+    let output = Command::new(rustc)
+        .current_dir(dir)
+        .env("RUSTUP_AUTO_INSTALL", "0")
+        .arg("-vV")
+        .output()
+        .map_err(|source| Error::Io {
+            context: "failed to run rustc".to_owned(),
+            source,
+        })?;
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .find_map(|line| line.strip_prefix("host: "))
+        .map(|host| host.trim().to_owned())
+        .ok_or_else(|| Error::Cargo("rustc did not report its host target".to_owned()))
+}
+
+/// The output of `rustc --print cfg` for `triple`, or `None` when rustc does not know the target.
+pub fn target_cfg(dir: &Path, triple: &str) -> Option<String> {
+    let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
+    let output = Command::new(rustc)
+        .current_dir(dir)
+        .env("RUSTUP_AUTO_INSTALL", "0")
+        .args(["--print", "cfg", "--target", triple])
+        .output()
+        .ok()?;
+    output
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
 /// Names of the packages that live inside `workspace`, with `-` replaced by `_`.
@@ -112,6 +192,12 @@ fn parse_local_packages(json: &[u8], root: &Path) -> Result<BTreeSet<String>, Er
 fn parse_metadata(json: &[u8]) -> Result<BuildDirs, Error> {
     let value: Value = serde_json::from_slice(json)
         .map_err(|err| Error::Cargo(format!("unreadable cargo metadata output: {err}")))?;
+    build_dirs(&value)
+}
+
+/// Reads the build directories and package names from `cargo metadata` output. Output made
+/// with `--no-deps` lists only the workspace packages, other output lists every package.
+pub fn build_dirs(value: &Value) -> Result<BuildDirs, Error> {
     let target = value
         .get("target_directory")
         .and_then(Value::as_str)

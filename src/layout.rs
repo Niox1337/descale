@@ -352,6 +352,14 @@ fn split_hash(file_name: &str) -> Option<NameParts<'_>> {
 /// Returns the source files listed on the first line of a dep-info file, without those that
 /// belong to a registry, a git checkout or the Rust toolchain.
 fn dep_info_sources(path: &Path) -> Vec<PathBuf> {
+    dep_info_paths(path)
+        .into_iter()
+        .filter(|source| !is_external_source(source))
+        .collect()
+}
+
+/// Returns every absolute source path listed on the first line of a dep-info file.
+pub fn dep_info_paths(path: &Path) -> Vec<PathBuf> {
     let mut line = String::new();
     let Ok(file) = fs::File::open(path) else {
         return Vec::new();
@@ -379,7 +387,7 @@ fn dep_info_sources(path: &Path) -> Vec<PathBuf> {
     paths
         .into_iter()
         .map(PathBuf::from)
-        .filter(|source| source.is_absolute() && !is_external_source(source))
+        .filter(|source| source.is_absolute())
         .collect()
 }
 
