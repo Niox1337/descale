@@ -190,22 +190,7 @@ fn embedding_artifact(
 ) -> Option<PathBuf> {
     let mut files = Vec::new();
     for path in paths {
-        let Ok(meta) = std::fs::symlink_metadata(path) else {
-            continue;
-        };
-        if meta.is_file() {
-            files.push(path.clone());
-        } else if meta.is_dir() {
-            // The compiled build script sits directly in its directory.
-            files.extend(
-                std::fs::read_dir(path)
-                    .into_iter()
-                    .flatten()
-                    .filter_map(Result::ok)
-                    .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
-                    .map(|entry| entry.path()),
-            );
-        }
+        collect_files(path, 0, &mut files);
     }
     files
         .into_iter()
@@ -215,21 +200,87 @@ fn embedding_artifact(
                 .is_some_and(|ext| ext == "d" || ext == "json")
         })
         .find(|file| {
-            std::fs::read(file).is_ok_and(|bytes| {
-                needles
-                    .iter()
-                    .any(|needle| embeds(&bytes, needle, recorded))
-            })
+            needles
+                .iter()
+                .any(|needle| file_embeds(file, needle, recorded))
         })
 }
 
-/// Whether `needle` occurs in `haystack` somewhere that does not start a recorded path.
-fn embeds(haystack: &[u8], needle: &[u8], recorded: &[Vec<u8>]) -> bool {
+/// How deep below a path of a unit the compiled files sit. Since the layout of Cargo 1.100
+/// they are in `out` of a directory per unit.
+const ARTIFACT_DEPTH: usize = 3;
+
+fn collect_files(path: &Path, depth: usize, files: &mut Vec<PathBuf>) {
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return;
+    };
+    if meta.is_file() {
+        files.push(path.to_path_buf());
+    } else if meta.is_dir() && depth < ARTIFACT_DEPTH {
+        for entry in std::fs::read_dir(path)
+            .into_iter()
+            .flatten()
+            .filter_map(Result::ok)
+        {
+            collect_files(&entry.path(), depth + 1, files);
+        }
+    }
+}
+
+/// Reads a file in pieces, executables of the worktree can take hundreds of megabytes.
+fn file_embeds(file: &Path, needle: &[u8], recorded: &[Vec<u8>]) -> bool {
+    use std::io::Read;
+
+    const CHUNK: usize = 8 * 1024 * 1024;
+    let overlap = needle.len() + recorded.iter().map(Vec::len).max().unwrap_or(0);
+    let Ok(mut input) = std::fs::File::open(file) else {
+        return false;
+    };
+    let mut buffer: Vec<u8> = Vec::with_capacity(CHUNK + overlap);
+    loop {
+        let kept = buffer.len();
+        buffer.resize(kept + CHUNK, 0);
+        let mut filled = kept;
+        let ended = loop {
+            match input.read(&mut buffer[filled..]) {
+                Ok(0) => break true,
+                Ok(count) => {
+                    filled += count;
+                    if filled == buffer.len() {
+                        break false;
+                    }
+                }
+                Err(_) => return false,
+            }
+        };
+        buffer.truncate(filled);
+        // Matches that start in the last `overlap` bytes are looked at again with more context.
+        let limit = if ended {
+            buffer.len()
+        } else {
+            buffer.len().saturating_sub(overlap)
+        };
+        if embeds(&buffer, needle, recorded, limit) {
+            return true;
+        }
+        if ended {
+            return false;
+        }
+        let tail = buffer.len() - overlap.min(buffer.len());
+        buffer.drain(..tail);
+    }
+}
+
+/// Whether `needle` occurs before `limit` somewhere that does not start a recorded path.
+fn embeds(haystack: &[u8], needle: &[u8], recorded: &[Vec<u8>], limit: usize) -> bool {
     let Some((&first, rest)) = needle.split_first() else {
         return false;
     };
     let mut from = 0;
-    while let Some(at) = haystack[from..].iter().position(|byte| *byte == first) {
+    while from < limit {
+        let Some(at) = haystack[from..limit].iter().position(|byte| *byte == first) else {
+            return false;
+        };
         let start = from + at;
         if haystack[start + 1..].starts_with(rest)
             && !recorded
@@ -461,6 +512,24 @@ mod tests {
         let wrapped = b"include_bytes!(\n    concat!(\n        env!(\"CARGO_MANIFEST_DIR\"),\n        \"/x\"))";
         assert!(!keeps_build_path(included, &MANIFEST_VARIABLES));
         assert!(!keeps_build_path(wrapped, &MANIFEST_VARIABLES));
+    }
+
+    #[test]
+    fn finds_a_path_that_straddles_the_pieces_a_large_file_is_read_in() {
+        let temp = tempfile::tempdir().unwrap();
+        let file = temp.path().join("big");
+        let needle = b"/work/repo/crates/pkg";
+        let mut bytes = vec![0u8; 20 * 1024 * 1024];
+        let at = 8 * 1024 * 1024 - 5;
+        bytes[at..at + needle.len()].copy_from_slice(needle);
+        fs::write(&file, &bytes).unwrap();
+        assert!(super::file_embeds(&file, needle, &[]));
+        // The same bytes followed by what a recorded source path continues with.
+        let recorded = vec![b"/work/repo/crates/pkg/src/lib.rs".to_vec()];
+        bytes[at + needle.len()..at + recorded[0].len()]
+            .copy_from_slice(&recorded[0][needle.len()..]);
+        fs::write(&file, &bytes).unwrap();
+        assert!(!super::file_embeds(&file, needle, &recorded));
     }
 
     #[test]
