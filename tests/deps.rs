@@ -69,5 +69,19 @@ fn reports_a_crate_that_two_members_use_in_different_versions() {
     assert!(text.starts_with("1 crate compiled in several versions"), "{text}");
     assert!(text.contains("a -> shared 1.0.0"), "{text}");
     assert!(text.contains("path dependency of a"), "{text}");
+    let profile = command(env!("CARGO_BIN_EXE_descale"), &workspace)
+        .args(["deps", "--profile", "relase"])
+        .output()
+        .unwrap();
+    assert_eq!(profile.status.code(), Some(1));
+    let stderr = String::from_utf8(profile.stderr).unwrap();
+    assert!(stderr.contains("`relase`") && stderr.contains("debug"), "{stderr}");
+    let target = command(env!("CARGO_BIN_EXE_descale"), &workspace)
+        .args(["deps", "--target", "x86_64-unknown-linux-gnux"])
+        .output()
+        .unwrap();
+    assert_eq!(target.status.code(), Some(1));
+    let stderr = String::from_utf8(target.stderr).unwrap();
+    assert!(stderr.contains("x86_64-unknown-linux-gnux"), "{stderr}");
     assert_eq!(fs::read(workspace.join("Cargo.lock")).unwrap(), lock);
 }
