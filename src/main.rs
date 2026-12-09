@@ -7,6 +7,7 @@ mod deps;
 mod disk;
 mod error;
 mod layout;
+mod neighbours;
 mod orphans;
 mod render;
 mod report;
