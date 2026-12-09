@@ -3,11 +3,13 @@
 use std::fmt::Write as _;
 use std::path::Path;
 
-use anstyle::{AnsiColor, Style};
-
 use crate::analysis::{Analysis, Measured};
 use crate::orphans::{Certainty, Orphan};
 use crate::seed::Summary;
+use crate::ui::{Styles, display_path, format_bytes, table};
+
+/// Number of cells of the longest usage bar.
+const BAR_WIDTH: usize = 24;
 
 /// Maximum number of crates listed in the duplication table.
 const TOP_CRATES: usize = 10;
@@ -31,21 +33,6 @@ pub struct Report<'a> {
     pub home: Option<&'a Path>,
 }
 
-/// Formats a byte count with decimal units.
-pub fn format_bytes(bytes: u64) -> String {
-    const UNITS: [&str; 5] = ["kB", "MB", "GB", "TB", "PB"];
-    if bytes < 1000 {
-        return format!("{bytes} B");
-    }
-    let mut value = bytes as f64 / 1000.0;
-    let mut unit = 0;
-    while value >= 999.95 && unit + 1 < UNITS.len() {
-        value /= 1000.0;
-        unit += 1;
-    }
-    format!("{value:.1} {}", UNITS[unit])
-}
-
 /// Renders the report. With `color` the output contains ANSI escape sequences.
 pub fn render(report: &Report<'_>, color: bool) -> String {
     let styles = Styles::new(color);
@@ -57,18 +44,39 @@ pub fn render(report: &Report<'_>, color: bool) -> String {
         let _ = writeln!(out, "{}", styles.paint(styles.headline, "No Cargo build directories found"));
     } else {
         let count = report.measured.len();
-        let mut headline = format!(
-            "{} in {count} worktree{}, {} duplicated",
+        let share = match (analysis.duplicated, analysis.total) {
+            (0, _) | (_, 0) => String::new(),
+            (duplicated, total) => match duplicated * 100 / total {
+                0 => " (<1%)".to_owned(),
+                percent => format!(" ({percent}%)"),
+            },
+        };
+        let lead = format!(
+            "{} in {count} worktree{}, ",
             format_bytes(analysis.total),
             if count == 1 { "" } else { "s" },
-            format_bytes(analysis.duplicated),
+        );
+        let duplicated = format!("{} duplicated{share}", format_bytes(analysis.duplicated));
+        let duplicated_style = if analysis.duplicated > 0 { styles.warn } else { styles.headline };
+        let _ = write!(
+            out,
+            "{}{}",
+            styles.paint(styles.headline, &lead),
+            styles.paint(duplicated_style, &duplicated)
         );
         if orphan_bytes > 0 {
-            let _ = write!(headline, ", {} left behind", format_bytes(orphan_bytes));
+            let tail = format!(", {} left behind", format_bytes(orphan_bytes));
+            let _ = write!(out, "{}", styles.paint(styles.headline, &tail));
         }
-        let _ = writeln!(out, "{}", styles.paint(styles.headline, &headline));
+        let _ = writeln!(out);
         worktree_table(&mut out, report, &styles);
         crate_table(&mut out, analysis, &styles);
+        if analysis.duplicated > 0 {
+            let _ = writeln!(
+                out,
+                "\nSeed a new worktree from an existing build with `descale worktree seed <worktree>` to stop compiling and storing these again."
+            );
+        }
     }
     orphan_list(&mut out, report, &styles);
     if !report.skipped.is_empty() {
@@ -153,8 +161,9 @@ pub fn seed_summary(summary: &Summary, home: Option<&Path>, color: bool) -> Stri
 }
 
 fn worktree_table(out: &mut String, report: &Report<'_>, styles: &Styles) {
-    let header = ["WORKTREE", "BRANCH", "BUILD DIR", "INCREMENTAL", "DUPLICATED"];
-    let mut rows: Vec<[String; 5]> = Vec::new();
+    let header = ["WORKTREE", "BRANCH", "BUILD DIR", "INCREMENTAL", "DUPLICATED", ""];
+    let largest = report.analysis.rows.iter().map(|row| row.bytes).max().unwrap_or(0);
+    let mut rows: Vec<[String; 6]> = Vec::new();
     for (measured, row) in report.measured.iter().zip(&report.analysis.rows) {
         let worktree = &measured.worktree;
         let branch = match (&worktree.branch, worktree.detached) {
@@ -173,10 +182,26 @@ fn worktree_table(out: &mut String, report: &Report<'_>, styles: &Styles) {
             format_bytes(row.bytes),
             format_bytes(row.incremental),
             format_bytes(row.duplicated),
+            usage_bar(row.bytes, row.duplicated, largest, styles),
         ]);
     }
     let _ = writeln!(out, "\n{}", styles.paint(styles.section, "Worktrees"));
-    table(out, &header, &rows, &[false, false, true, true, true], styles);
+    table(out, &header, &rows, &[false, false, true, true, true, false], styles);
+}
+
+/// Draws a bar as long as `bytes` relative to `largest`, with the duplicated share lighter.
+fn usage_bar(bytes: u64, duplicated: u64, largest: u64, styles: &Styles) -> String {
+    if bytes == 0 || largest == 0 {
+        return String::new();
+    }
+    let cells = ((bytes as f64 / largest as f64) * BAR_WIDTH as f64).ceil().max(1.0) as usize;
+    let shared = ((duplicated as f64 / bytes as f64) * cells as f64).round() as usize;
+    let unique = cells - shared.min(cells);
+    format!(
+        "{}{}",
+        "\u{2588}".repeat(unique),
+        styles.paint(styles.warn, &"\u{2591}".repeat(shared.min(cells)))
+    )
 }
 
 fn crate_table(out: &mut String, analysis: &Analysis, styles: &Styles) {
@@ -226,92 +251,11 @@ fn orphan_list(out: &mut String, report: &Report<'_>, styles: &Styles) {
     }
 }
 
-/// Writes a table whose columns are each preceded by two spaces.
-fn table<const N: usize>(
-    out: &mut String,
-    header: &[&str; N],
-    rows: &[[String; N]],
-    right_aligned: &[bool; N],
-    styles: &Styles,
-) {
-    let mut widths = header.map(|cell| cell.chars().count());
-    for row in rows {
-        for (width, cell) in widths.iter_mut().zip(row) {
-            *width = (*width).max(cell.chars().count());
-        }
-    }
-    let line = |cells: [&str; N]| -> String {
-        let mut line = String::new();
-        for (index, cell) in cells.iter().enumerate() {
-            let padding = widths[index] - cell.chars().count();
-            line.push_str("  ");
-            if right_aligned[index] {
-                line.push_str(&" ".repeat(padding));
-                line.push_str(cell);
-            } else if index + 1 == N {
-                line.push_str(cell);
-            } else {
-                line.push_str(cell);
-                line.push_str(&" ".repeat(padding));
-            }
-        }
-        line
-    };
-    let _ = writeln!(out, "{}", styles.paint(styles.dim, &line(header.map(|cell| cell))));
-    for row in rows {
-        let _ = writeln!(out, "{}", line(std::array::from_fn(|index| row[index].as_str())));
-    }
-}
-
-fn display_path(path: &Path, home: Option<&Path>) -> String {
-    let text = path.display().to_string();
-    let verbatim = text.strip_prefix(r"\\?\");
-    let path = verbatim.map_or(path, |plain| Path::new(plain));
-    if let Some(home) = home {
-        if let Ok(rest) = path.strip_prefix(home) {
-            return if rest.as_os_str().is_empty() {
-                "~".to_owned()
-            } else {
-                format!("~/{}", rest.display())
-            };
-        }
-    }
-    path.display().to_string()
-}
-
-struct Styles {
-    headline: Style,
-    section: Style,
-    dim: Style,
-}
-
-impl Styles {
-    fn new(color: bool) -> Self {
-        if color {
-            Self {
-                headline: Style::new().bold().fg_color(Some(AnsiColor::Yellow.into())),
-                section: Style::new().bold(),
-                dim: Style::new().dimmed(),
-            }
-        } else {
-            Self {
-                headline: Style::new(),
-                section: Style::new(),
-                dim: Style::new(),
-            }
-        }
-    }
-
-    fn paint(&self, style: Style, text: &str) -> String {
-        format!("{style}{text}{style:#}")
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::path::{Path, PathBuf};
 
-    use super::{Report, Skipped, format_bytes, render};
+    use super::{Report, Skipped, render};
     use crate::analysis::{Analysis, DuplicatedCrate, Measured, Row};
     use crate::layout::DirUsage;
     use crate::orphans::{Certainty, Orphan};
@@ -331,15 +275,6 @@ mod tests {
             packages: Default::default(),
             shared_with: None,
         }
-    }
-
-    #[test]
-    fn formats_decimal_units() {
-        assert_eq!(format_bytes(0), "0 B");
-        assert_eq!(format_bytes(999), "999 B");
-        assert_eq!(format_bytes(1_000), "1.0 kB");
-        assert_eq!(format_bytes(38_200_000_000), "38.2 GB");
-        assert_eq!(format_bytes(999_960_000), "1.0 GB");
     }
 
     #[test]
@@ -373,7 +308,8 @@ mod tests {
 
         let text = render(&report, false);
 
-        assert!(text.starts_with("38.2 GB in 2 worktrees, 15.0 GB duplicated, 3.0 GB left behind\n"));
+        assert!(text.starts_with("38.2 GB in 2 worktrees, 15.0 GB duplicated (39%), 3.0 GB left behind\n"));
+        assert!(text.contains("descale worktree seed"));
         assert!(text.contains("~/app-x"));
         assert!(text.contains("syn"));
         assert!(text.contains("~/targets/old"));

@@ -9,6 +9,7 @@ mod orphans;
 mod render;
 mod report;
 mod seed;
+mod ui;
 mod worktree;
 
 use std::env;
