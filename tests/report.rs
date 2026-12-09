@@ -2,7 +2,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-/// Runs a command in `dir` with git and Cargo settings of the host removed.
+/// Runs a command in `dir`, which must succeed, with the git settings of the host removed.
 fn run(program: &str, dir: &Path, args: &[&str]) -> Output {
     let output = command(program, dir).args(args).output().unwrap();
     assert!(
@@ -15,12 +15,16 @@ fn run(program: &str, dir: &Path, args: &[&str]) -> Output {
 
 fn command(program: &str, dir: &Path) -> Command {
     let mut command = Command::new(program);
+    for (name, _) in std::env::vars_os() {
+        if name.to_string_lossy().starts_with("GIT_") {
+            command.env_remove(name);
+        }
+    }
     command
         .current_dir(dir)
         .env_remove("CARGO_TARGET_DIR")
         .env_remove("CARGO_BUILD_TARGET_DIR")
         .env_remove("CARGO_BUILD_BUILD_DIR")
-        .env_remove("CARGO_BUILD_DIR")
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", empty_file());
     command
