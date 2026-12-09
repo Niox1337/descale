@@ -96,3 +96,34 @@ impl fmt::Display for Command {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use clap::{CommandFactory, Parser};
+
+    use super::{CacheCommand, Cli, Command};
+
+    #[test]
+    fn definition_is_valid() {
+        Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn trim_rejects_dry_run_with_fix() {
+        let result = Cli::try_parse_from(["descale", "trim", "--dry-run", "--fix"]);
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn display_round_trips_through_parser() {
+        let args = ["descale", "cache", "sweep", "--dry-run"];
+        let cli = Cli::try_parse_from(args).unwrap();
+        assert!(matches!(
+            cli.command,
+            Command::Cache {
+                command: CacheCommand::Sweep { dry_run: true }
+            }
+        ));
+        assert_eq!(cli.command.to_string(), args[1..].join(" "));
+    }
+}
