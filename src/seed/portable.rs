@@ -76,13 +76,13 @@ impl Checker {
                 };
                 if !is_own(&relative) {
                     return Verdict::Pinned(format!(
-                        "it reads {} outside of its own directory, which Cargo looks up in the source worktree",
+                        "reads {} outside of its own directory, which Cargo looks up in the source worktree",
                         relative.display()
                     ));
                 }
                 if reached_through_symlink(&absolute, &relative) {
                     return Verdict::Pinned(format!(
-                        "it includes {} through a symbolic link, which Cargo looks up in the source worktree",
+                        "includes {} through a symbolic link, which Cargo looks up in the source worktree",
                         relative.display()
                     ));
                 }
@@ -90,7 +90,7 @@ impl Checker {
                     && self.names_manifest_dir(&absolute)
                 {
                     return Verdict::Pinned(format!(
-                        "{} uses the directory of the package at run time, which would be the source worktree's",
+                        "embeds the directory of the package through {}, which would be the source worktree's",
                         relative.display()
                     ));
                 }
@@ -104,7 +104,7 @@ impl Checker {
                 if path.is_absolute() {
                     if tree.relative(&normalize(path)).is_some() {
                         return Verdict::Pinned(format!(
-                            "its build script watches {} by an absolute path",
+                            "has a build script that watches {} by an absolute path",
                             path.display()
                         ));
                     }
@@ -112,7 +112,7 @@ impl Checker {
                 }
                 if own.is_empty() {
                     return Verdict::Pinned(
-                        "its build script watches paths of a package outside of the worktree"
+                        "has a build script that watches paths of a package outside of the worktree"
                             .to_owned(),
                     );
                 }

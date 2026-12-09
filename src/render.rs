@@ -325,7 +325,8 @@ pub fn seed_json(summary: &Summary) -> String {
         "source": summary.source.display().to_string(),
         "destination": summary.destination.display().to_string(),
         "dry_run": summary.dry_run,
-        "dependency_builds": summary.units,
+        "builds": summary.units,
+        "dependency_builds": summary.units - summary.local_units,
         "bytes": if summary.dry_run { summary.planned_bytes } else { summary.stats.total() },
         "cloned_bytes": summary.stats.cloned_bytes,
         "copied_bytes": summary.stats.copied_bytes,
@@ -444,7 +445,7 @@ pub fn seed_summary(summary: &Summary, home: Option<&Path>, color: bool) -> Stri
             if count == 1 { "it" } else { "them" },
         );
         for (name, reason) in summary.pinned.iter().take(3) {
-            let _ = writeln!(out, "    {name}, {reason}");
+            let _ = writeln!(out, "    {name} {reason}");
         }
         if count > 3 {
             let _ = writeln!(out, "    and {} more", count - 3);
