@@ -209,7 +209,8 @@ mod tests {
         let elsewhere = classify(&base.join("elsewhere/lib.rs"), &known);
         assert_eq!(elsewhere, None);
 
-        let unrelated = classify(&base.join("x/y/z/lib.rs"), &known);
+        fs::create_dir_all(base.join("elsewhere/x")).unwrap();
+        let unrelated = classify(&base.join("elsewhere/x/y/lib.rs"), &known);
         assert_eq!(unrelated, None);
     }
 
