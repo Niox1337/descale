@@ -20,6 +20,7 @@ impl Stats {
 }
 
 /// Clones the file, directory or symlink `source` to the path `destination`, which must not exist.
+/// Symlinks are not supported on Windows.
 ///
 /// Data blocks are shared when the file system supports it (APFS, btrfs, XFS with reflinks),
 /// and copied otherwise. Modification times and permissions are preserved.
@@ -29,8 +30,13 @@ pub fn clone_path(source: &Path, destination: &Path, stats: &mut Stats) -> io::R
         clone_directory(source, destination, &meta, stats)
     } else if meta.file_type().is_symlink() {
         clone_symlink(source, destination)
-    } else {
+    } else if meta.is_file() {
         clone_file(source, destination, &meta, stats)
+    } else {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            format!("{} is not a regular file, directory or symlink", source.display()),
+        ))
     }
 }
 
@@ -107,6 +113,9 @@ mod platform {
     use std::os::unix::ffi::OsStrExt;
     use std::path::Path;
 
+    /// Makes `clonefile` copy a symlink itself instead of what it points to.
+    const CLONE_NOFOLLOW: u32 = 0x0001;
+
     /// Clones a whole file or directory tree with one `clonefile` call.
     /// Nothing is created when the call fails.
     pub fn clone_whole(source: &Path, destination: &Path) -> bool {
@@ -117,7 +126,7 @@ mod platform {
             return false;
         };
         // SAFETY: both pointers refer to NUL terminated strings that outlive the call.
-        unsafe { libc::clonefile(source.as_ptr(), destination.as_ptr(), 0) == 0 }
+        unsafe { libc::clonefile(source.as_ptr(), destination.as_ptr(), CLONE_NOFOLLOW) == 0 }
     }
 
     pub fn reflink(_input: &File, _output: &File) -> bool {

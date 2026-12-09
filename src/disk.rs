@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 /// Files that allocate less than this are not checked for shared data blocks.
 #[cfg(unix)]
-const SHARED_BLOCKS_MIN_BYTES: u64 = 4096;
+const SHARED_BLOCKS_MIN_BYTES: u64 = 32 * 1024;
 
 /// A directory entry returned by [`Walker::children`].
 #[derive(Debug, Clone)]
@@ -154,6 +154,7 @@ mod physical {
     use std::path::Path;
 
     /// Device address of the first data block of the file. Clones return the same address.
+    /// Files that start with a hole report a negative address and are not identified.
     pub fn first_shared_block(path: &Path) -> Option<u64> {
         let file = File::open(path).ok()?;
         let mut info = libc::log2phys {
@@ -163,7 +164,7 @@ mod physical {
         };
         // SAFETY: the descriptor is open and `info` is a valid `log2phys` for the whole call.
         let status = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_LOG2PHYS, &mut info) };
-        (status != -1).then_some(info.l2p_devoffset as u64)
+        (status != -1 && info.l2p_devoffset >= 0).then_some(info.l2p_devoffset as u64)
     }
 }
 
