@@ -282,6 +282,8 @@ mod tests {
         );
     }
 
+    // Dep-info files and the paths in them are written the Unix way here.
+    #[cfg(unix)]
     #[test]
     fn a_source_outside_of_the_package_is_looked_up_in_the_source_worktree() {
         let verdict = check(&["crates/pkg/src/../../../docs/note.md"], &[]);
@@ -302,6 +304,8 @@ mod tests {
         );
     }
 
+    // Dep-info files and the paths in them are written the Unix way here.
+    #[cfg(unix)]
     #[test]
     fn an_absolute_watched_path_in_the_worktree_is_pinned_and_outside_of_it_is_not() {
         let pinned = check(&[], &["{root}/crates/pkg/data.txt"]);
