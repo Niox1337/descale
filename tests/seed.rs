@@ -4,6 +4,7 @@ use std::process::Output;
 
 use common::{
     git, repo_with_dependency, repo_with_git_dependency, repo_with_vendored_dependency, run,
+    sample_repo,
 };
 
 fn descale(dir: &std::path::Path, args: &[&str]) -> Output {
@@ -323,4 +324,62 @@ fn leaves_a_worktree_that_has_its_own_builds_alone() {
     let build = run("cargo", &feature, &["build", "-v", "--offline"]);
     let log = String::from_utf8_lossy(&build.stderr);
     assert!(!log.contains("Compiling"), "{log}");
+}
+
+#[test]
+fn refuses_while_cargo_builds_in_the_destination() {
+    let temp = tempfile::tempdir().unwrap();
+    let repo = sample_repo(temp.path());
+    write(
+        &repo,
+        "build.rs",
+        "fn main() {\n    println!(\"cargo:rerun-if-changed=build.rs\");\n    let dir = std::path::PathBuf::from(std::env::var(\"CARGO_MANIFEST_DIR\").unwrap());\n    if dir.join(\"slow\").exists() {\n        std::fs::write(dir.join(\"started\"), \"\").unwrap();\n        std::thread::sleep(std::time::Duration::from_secs(20));\n    }\n}\n",
+    );
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-q", "-m", "add a build script"]);
+    run("cargo", &repo, &["build", "-q", "--offline"]);
+    let feature = temp.path().join("repo-feature");
+    git(
+        &repo,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            feature.to_str().unwrap(),
+            "-b",
+            "feature",
+        ],
+    );
+    write(&feature, "slow", "");
+    let mut building = common::command("cargo", &feature)
+        .args(["build", "-q", "--offline"])
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let started = feature.join("started");
+    for _ in 0..300 {
+        if started.exists() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    assert!(
+        started.exists(),
+        "the build in the destination never started"
+    );
+
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_descale"))
+        .current_dir(&feature)
+        .args(["worktree", "seed", repo.to_str().unwrap()])
+        .output()
+        .unwrap();
+    building.kill().unwrap();
+    let _ = building.wait();
+
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("Cargo is using the build directory of the destination worktree"),
+        "{stderr}"
+    );
 }
