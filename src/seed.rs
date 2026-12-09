@@ -35,6 +35,8 @@ pub struct Summary {
     pub planned_bytes: u64,
     /// Units that the destination already had.
     pub present: usize,
+    /// Units that could not be cloned, with the reason.
+    pub failed: Vec<(String, String)>,
     pub stats: Stats,
     pub elapsed: Duration,
 }
@@ -44,6 +46,9 @@ pub struct Summary {
 struct Action {
     source: PathBuf,
     destination: PathBuf,
+    /// Position of the unit the path belongs to.
+    unit: usize,
+    name: String,
 }
 
 /// Seeds the worktree that contains `dir` from the worktree at `source`.
@@ -80,7 +85,7 @@ pub fn run(ctx: &Context, source: &Path, dry_run: bool) -> Result<Outcome, Error
     };
     let actions = plan(&source_dirs, &destination_dirs, &mut summary)?;
     if !dry_run {
-        execute(&actions, &mut summary)?;
+        execute(&actions, &destination_dirs.build, &mut summary);
     }
     summary.elapsed = started.elapsed();
 
@@ -94,17 +99,43 @@ pub fn run(ctx: &Context, source: &Path, dry_run: bool) -> Result<Outcome, Error
     Ok(Outcome::Clean)
 }
 
-/// Takes the Cargo locks of both build directories so no build runs while units are cloned.
+/// Takes a shared Cargo lock on the source, so several seeds may read it at once, and an
+/// exclusive one on the destination, so no build runs while units are cloned into it.
+///
+/// The destination profile directories and lock files are created first, because a destination
+/// that was never built has none and Cargo would otherwise start building unobserved.
 fn lock_builds(source: &BuildDirs, destination: &BuildDirs) -> Result<(Held, Held), Error> {
-    let take = |dirs: &BuildDirs, role: &str| {
-        lock::lock_existing(&layout::profile_roots(&dirs.build)).map_err(|busy| {
-            Error::Seed(format!(
-                "Cargo is using the build directory of the {role} worktree ({}), try again when it has finished",
-                busy.reason()
-            ))
-        })
+    let busy = |role: &str, busy: lock::Busy| {
+        Error::Seed(format!(
+            "Cargo is using the build directory of the {role} worktree ({}), try again when it has finished",
+            busy.reason()
+        ))
     };
-    Ok((take(source, "source")?, take(destination, "destination")?))
+    let source_profiles = layout::profile_roots(&source.build);
+    let held_source = lock::lock_existing_shared(&source_profiles).map_err(|err| busy("source", err))?;
+
+    let mut destination_profiles = Vec::new();
+    for profile in &source_profiles {
+        let Ok(relative) = profile.strip_prefix(&source.build) else {
+            continue;
+        };
+        let target = destination.build.join(relative);
+        let io_error = |source| Error::Io {
+            context: format!("failed to prepare {}", target.display()),
+            source,
+        };
+        std::fs::create_dir_all(&target).map_err(io_error)?;
+        for name in lock::CARGO_LOCK_FILES {
+            let wanted = target.join(name);
+            if profile.join(name).is_file() && !wanted.exists() {
+                std::fs::File::create(&wanted).map_err(io_error)?;
+            }
+        }
+        destination_profiles.push(target);
+    }
+    let held_destination =
+        lock::lock_existing(&destination_profiles).map_err(|err| busy("destination", err))?;
+    Ok((held_source, held_destination))
 }
 
 fn context(worktree: &Path, err: Error) -> Error {
@@ -161,7 +192,7 @@ fn plan(source: &BuildDirs, destination: &BuildDirs, summary: &mut Summary) -> R
     for (key, paths) in classification.units {
         summary.source_units += 1;
         let name = key.name.replace('-', "_");
-        if packages.contains(&name) {
+        if packages.contains(&name) || has_local_source(&paths) {
             summary.local_packages.insert(key.name);
             continue;
         }
@@ -178,16 +209,33 @@ fn plan(source: &BuildDirs, destination: &BuildDirs, summary: &mut Summary) -> R
             summary.path_dependent += 1;
             continue;
         }
+        let unit = summary.units;
         summary.units += 1;
         summary.planned_bytes += paths.iter().map(|path| clone::tree_len(path)).sum::<u64>();
         actions.extend(paths.into_iter().zip(targets).map(|(source, destination)| Action {
             source,
             destination,
+            unit,
+            name: key.name.clone(),
         }));
     }
     // Fingerprints go last so a unit only looks complete once its outputs exist.
     actions.sort_by_key(|action| action.destination.components().any(|part| part.as_os_str() == ".fingerprint"));
     Ok(actions)
+}
+
+/// Whether the fingerprint of a unit records that its sources are checked by modification
+/// time, which is how Cargo treats path and directory sources. Such a unit hashes the same in
+/// every worktree although the code may differ, so it is rebuilt rather than cloned.
+fn has_local_source(paths: &[PathBuf]) -> bool {
+    paths
+        .iter()
+        .flat_map(|path| [path.join("fingerprint"), path.clone()])
+        .filter_map(|dir| std::fs::read_dir(dir).ok())
+        .flat_map(|entries| entries.filter_map(Result::ok))
+        .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "json"))
+        .filter_map(|entry| std::fs::read_to_string(entry.path()).ok())
+        .any(|text| text.contains("CheckDepInfo"))
 }
 
 /// The spellings of the source build directory that tools may have written into files.
@@ -223,6 +271,27 @@ fn refers_to_source(paths: &[PathBuf], needles: &[Vec<u8>]) -> bool {
         .map(|path| path.join("out"))
         .filter(|out| out.is_dir())
         .any(|out| mentions_path(&out, needles, &mut files, &mut bytes))
+        || paths.iter().any(|path| bakes_path_into_build(path, needles))
+}
+
+/// Whether the recorded output of a build script sets an environment variable of the compiled
+/// crate to a value that contains the source path. Cargo rewrites link search paths when a
+/// build directory moves but keeps these values.
+fn bakes_path_into_build(unit: &Path, needles: &[Vec<u8>]) -> bool {
+    [unit.join("run").join("stdout"), unit.join("output")]
+        .iter()
+        .filter_map(|file| std::fs::read(file).ok())
+        .any(|content| {
+            content.split(|byte| *byte == b'\n').any(|line| {
+                let line = line.strip_prefix(b"cargo:").map(|rest| rest.strip_prefix(b":").unwrap_or(rest));
+                line.is_some_and(|line| {
+                    line.starts_with(b"rustc-env=")
+                        && needles
+                            .iter()
+                            .any(|needle| line.windows(needle.len()).any(|window| window == needle.as_slice()))
+                })
+            })
+        })
 }
 
 fn mentions_path(dir: &Path, needles: &[Vec<u8>], files: &mut usize, bytes: &mut u64) -> bool {
@@ -281,24 +350,67 @@ fn partial_path(destination: &Path) -> PathBuf {
 }
 
 fn remove_any(path: &Path) {
+    make_writable(path);
     let _ = std::fs::remove_dir_all(path).or_else(|_| std::fs::remove_file(path));
 }
 
-/// Clones every planned path to a temporary name and renames it into place, so an interrupted
-/// run never leaves a truncated file under a name Cargo trusts.
-fn execute(actions: &[Action], summary: &mut Summary) -> Result<(), Error> {
-    for action in actions {
-        let partial = partial_path(&action.destination);
-        let result = clone_into_place(action, &partial, &mut summary.stats);
-        if let Err(err) = result {
-            remove_any(&partial);
-            return Err(Error::Io {
-                context: format!("failed to clone {}", action.source.display()),
-                source: err,
-            });
+/// Gives the owner write access to directories below `path` so they can be removed.
+#[cfg(unix)]
+fn make_writable(path: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return;
+    };
+    if !meta.is_dir() {
+        return;
+    }
+    let mut permissions = meta.permissions();
+    permissions.set_mode(permissions.mode() | 0o700);
+    let _ = std::fs::set_permissions(path, permissions);
+    if let Ok(entries) = std::fs::read_dir(path) {
+        for entry in entries.filter_map(Result::ok) {
+            make_writable(&entry.path());
         }
     }
-    Ok(())
+}
+
+#[cfg(not(unix))]
+fn make_writable(_path: &Path) {}
+
+/// Clones every planned path to a temporary name and renames it into place, so an interrupted
+/// run never leaves a truncated file under a name Cargo trusts. A unit that fails is skipped
+/// and reported, the others still go through.
+fn execute(actions: &[Action], destination: &Path, summary: &mut Summary) {
+    remove_partials(destination, 0);
+    let mut failed: BTreeSet<usize> = BTreeSet::new();
+    for action in actions {
+        if failed.contains(&action.unit) {
+            continue;
+        }
+        let partial = partial_path(&action.destination);
+        if let Err(err) = clone_into_place(action, &partial, &mut summary.stats) {
+            remove_any(&partial);
+            failed.insert(action.unit);
+            summary.failed.push((action.name.clone(), err.to_string()));
+        }
+    }
+    summary.units -= failed.len();
+}
+
+/// Removes temporary names that an interrupted run left below `dir`.
+fn remove_partials(dir: &Path, depth: usize) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.filter_map(Result::ok) {
+        let path = entry.path();
+        if entry.file_name().to_string_lossy().ends_with(PARTIAL_SUFFIX) {
+            remove_any(&path);
+        } else if depth < 5 && entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            remove_partials(&path, depth + 1);
+        }
+    }
 }
 
 fn clone_into_place(action: &Action, partial: &Path, stats: &mut clone::Stats) -> std::io::Result<()> {
@@ -360,7 +472,7 @@ mod tests {
 
         let mut summary = Summary::default();
         let actions = plan(&dirs(&source, &["my_app"]), &dirs(&destination, &[]), &mut summary).unwrap();
-        execute(&actions, &mut summary).unwrap();
+        execute(&actions, &destination, &mut summary);
 
         assert_eq!(summary.units, 2);
         assert_eq!(summary.local_packages.len(), 1);
@@ -387,7 +499,7 @@ mod tests {
 
         let mut summary = Summary::default();
         let actions = plan(&dirs(&source, &[]), &dirs(&destination, &[]), &mut summary).unwrap();
-        execute(&actions, &mut summary).unwrap();
+        execute(&actions, &destination, &mut summary);
 
         assert_eq!(summary.units, 1);
         assert_eq!(summary.path_dependent, 1);
@@ -412,7 +524,7 @@ mod tests {
         assert!(last.destination.to_string_lossy().contains(".fingerprint"));
         assert_eq!(actions.len(), 3);
 
-        execute(&actions, &mut summary).unwrap();
+        execute(&actions, &destination, &mut summary);
         let leftovers: Vec<_> = walk(&destination)
             .into_iter()
             .filter(|path| path.to_string_lossy().ends_with(".descale-partial"))
@@ -443,7 +555,7 @@ mod tests {
 
         let mut summary = Summary::default();
         let actions = plan(&dirs(&source, &[]), &dirs(&destination, &[]), &mut summary).unwrap();
-        execute(&actions, &mut summary).unwrap();
+        execute(&actions, &destination, &mut summary);
 
         assert_eq!(summary.units, 1);
         assert_eq!(summary.present, 1);
@@ -483,5 +595,82 @@ mod tests {
         assert!(matching_worktree(&worktrees, &known).is_ok());
         let err = matching_worktree(&worktrees, &stranger).unwrap_err();
         assert!(err.to_string().contains("not a worktree"), "{err}");
+    }
+
+    #[test]
+    fn leaves_out_units_whose_fingerprint_checks_sources_by_modification_time() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("source");
+        let destination = temp.path().join("destination");
+        write(&source, &format!("debug/build/helper/{HASH}/out/libhelper.rlib"), 1_000);
+        write(
+            &source,
+            &format!("debug/build/helper/{HASH}/fingerprint/lib-helper.json"),
+            0,
+        );
+        fs::write(
+            source.join(format!("debug/build/helper/{HASH}/fingerprint/lib-helper.json")),
+            r#"{"local":[{"CheckDepInfo":{"dep_info":"x.d","fingerprint":"mtime"}}]}"#,
+        )
+        .unwrap();
+        write(&source, &format!("debug/build/serde/{OTHER_HASH}/out/libserde.rlib"), 1_000);
+        fs::create_dir_all(source.join(format!("debug/build/serde/{OTHER_HASH}/fingerprint"))).unwrap();
+        fs::write(
+            source.join(format!("debug/build/serde/{OTHER_HASH}/fingerprint/lib-serde.json")),
+            r#"{"local":[{"Precalculated":"1.0.0"}]}"#,
+        )
+        .unwrap();
+
+        let mut summary = Summary::default();
+        let actions = plan(&dirs(&source, &[]), &dirs(&destination, &[]), &mut summary).unwrap();
+        execute(&actions, &destination, &mut summary);
+
+        assert_eq!(summary.units, 1);
+        assert!(summary.local_packages.contains("helper"));
+        assert!(destination.join(format!("debug/build/serde/{OTHER_HASH}")).is_dir());
+        assert!(!destination.join(format!("debug/build/helper/{HASH}")).exists());
+    }
+
+    #[test]
+    fn leaves_out_builds_that_bake_the_source_path_into_the_compiled_crate() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("source");
+        let destination = temp.path().join("destination");
+        let baked = source.join(format!("debug/build/baked/{HASH}"));
+        fs::create_dir_all(baked.join("run")).unwrap();
+        fs::write(
+            baked.join("run/stdout"),
+            format!("cargo:rustc-env=GEN_DIR={}/debug/build/baked/out\n", source.display()),
+        )
+        .unwrap();
+        let linked = source.join(format!("debug/build/linked/{OTHER_HASH}"));
+        fs::create_dir_all(linked.join("run")).unwrap();
+        fs::write(
+            linked.join("run/stdout"),
+            format!("cargo:rustc-link-search=native={}/debug/build/linked/out\n", source.display()),
+        )
+        .unwrap();
+
+        let mut summary = Summary::default();
+        let actions = plan(&dirs(&source, &[]), &dirs(&destination, &[]), &mut summary).unwrap();
+
+        assert_eq!(summary.path_dependent, 1);
+        assert_eq!(summary.units, 1);
+        assert!(actions.iter().all(|action| action.name == "linked"));
+    }
+
+    #[test]
+    fn removes_temporary_names_left_by_an_interrupted_run() {
+        let temp = tempfile::tempdir().unwrap();
+        let destination = temp.path().join("destination");
+        write(&destination, &format!("debug/build/clap/{HASH}.descale-partial/out/x"), 100);
+        write(&destination, "debug/deps/libx-0123456789abcdef.rlib.descale-partial", 100);
+        write(&destination, &format!("debug/build/clap/{OTHER_HASH}/out/keep"), 100);
+
+        execute(&[], &destination, &mut Summary::default());
+
+        assert!(!destination.join(format!("debug/build/clap/{HASH}.descale-partial")).exists());
+        assert!(!destination.join("debug/deps/libx-0123456789abcdef.rlib.descale-partial").exists());
+        assert!(destination.join(format!("debug/build/clap/{OTHER_HASH}/out/keep")).is_file());
     }
 }

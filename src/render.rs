@@ -246,6 +246,11 @@ pub fn seed_json(summary: &Summary) -> String {
         "already_present": summary.present,
         "left_out_local_packages": summary.local_packages,
         "left_out_path_dependent_builds": summary.path_dependent,
+        "failed": summary
+            .failed
+            .iter()
+            .map(|(name, reason)| json!({"name": name, "reason": reason}))
+            .collect::<Vec<_>>(),
         "seconds": summary.elapsed.as_secs_f64(),
     });
     to_json_text(&document)
@@ -269,6 +274,8 @@ pub fn seed_summary(summary: &Summary, home: Option<&Path>, color: bool) -> Stri
 
     let headline = if summary.dry_run {
         format!("Would seed {destination} from {source}")
+    } else if units == 0 {
+        format!("Nothing to seed in {destination} from {source}")
     } else {
         format!(
             "Seeded {destination} from {source} in {:.1} s",
@@ -309,9 +316,8 @@ pub fn seed_summary(summary: &Summary, home: Option<&Path>, color: bool) -> Stri
         let count = summary.local_packages.len();
         let _ = writeln!(
             out,
-            "  Left out {count} package{} that {} in the worktree, Cargo recompiles {} anyway",
+            "  Left out {count} package{} built from local sources, Cargo recompiles {} anyway",
             if count == 1 { "" } else { "s" },
-            if count == 1 { "lives" } else { "live" },
             if count == 1 { "it" } else { "them" }
         );
     }
@@ -332,8 +338,19 @@ pub fn seed_summary(summary: &Summary, home: Option<&Path>, color: bool) -> Stri
             if count == 1 { "" } else { "s" }
         );
     }
+    if let Some((name, reason)) = summary.failed.first() {
+        let count = summary.failed.len();
+        let _ = writeln!(
+            out,
+            "  Could not clone {count} build{}, the first was {name}: {reason}",
+            if count == 1 { "" } else { "s" }
+        );
+    }
     if !summary.dry_run && units > 0 {
-        let _ = writeln!(out, "\nRun cargo build in {destination} to compile only the workspace crates.");
+        let _ = writeln!(
+            out,
+            "\nRun cargo build in {destination}. Builds are reused when its RUSTFLAGS, profile and toolchain match the source."
+        );
     }
     out
 }
