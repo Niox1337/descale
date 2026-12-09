@@ -462,7 +462,8 @@ pub fn dep_info_entries(path: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-fn is_external_source(source: &Path) -> bool {
+/// Whether `source` lies in a registry, a git checkout or the Rust toolchain.
+pub fn is_external_source(source: &Path) -> bool {
     source.components().any(|component| {
         matches!(
             component.as_os_str().to_str(),

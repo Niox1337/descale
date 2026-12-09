@@ -244,18 +244,50 @@ fn plan(
     Ok(actions)
 }
 
-/// Whether the fingerprint of a unit records that its sources are checked by modification
-/// time, which is how Cargo treats path and directory sources. Such a unit hashes the same in
-/// every worktree although the code may differ, so it is rebuilt rather than cloned.
+/// Whether a unit is built from sources that may differ between worktrees. Cargo checks the
+/// files of path, directory and git sources by modification time, and such a unit hashes the
+/// same in every worktree. A unit is cloned only when every source it names is an absolute
+/// path inside a registry or git checkout, which are the same files for every worktree.
 fn has_local_source(paths: &[PathBuf]) -> bool {
-    paths
+    let checks_by_time = paths
         .iter()
         .flat_map(|path| [path.join("fingerprint"), path.clone()])
         .filter_map(|dir| std::fs::read_dir(dir).ok())
         .flat_map(|entries| entries.filter_map(Result::ok))
         .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "json"))
         .filter_map(|entry| std::fs::read_to_string(entry.path()).ok())
-        .any(|text| text.contains("CheckDepInfo"))
+        .any(|text| text.contains("CheckDepInfo"));
+    if !checks_by_time {
+        return false;
+    }
+    let sources: Vec<PathBuf> = paths
+        .iter()
+        .flat_map(|path| dep_info_files(path))
+        .flat_map(|file| layout::dep_info_entries(&file))
+        .collect();
+    sources.is_empty()
+        || sources
+            .iter()
+            .any(|source| !source.is_absolute() || !layout::is_external_source(source))
+}
+
+/// The dep-info files of one path of a unit, a file of the legacy layout or the `out`
+/// directory of a unit of layout v2.
+fn dep_info_files(path: &Path) -> Vec<PathBuf> {
+    let is_dep_info = |candidate: &Path| candidate.extension().is_some_and(|ext| ext == "d");
+    if path.is_file() {
+        return if is_dep_info(path) {
+            vec![path.to_path_buf()]
+        } else {
+            Vec::new()
+        };
+    }
+    std::fs::read_dir(path.join("out"))
+        .into_iter()
+        .flat_map(|entries| entries.filter_map(Result::ok))
+        .map(|entry| entry.path())
+        .filter(|candidate| is_dep_info(candidate))
+        .collect()
 }
 
 /// The spellings of the source build directory that tools may have written into files.
