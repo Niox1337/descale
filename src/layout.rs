@@ -299,13 +299,13 @@ fn split_hash(file_name: &str) -> Option<NameParts<'_>> {
             continue;
         }
         let hash_end = index + 1 + HASH_LEN;
-        if hash_end > bytes.len() || !is_hash(&file_name[index + 1..hash_end]) {
+        let Some(hash) = file_name.get(index + 1..hash_end).filter(|text| is_hash(text)) else {
             continue;
-        }
+        };
         if hash_end == bytes.len() || bytes[hash_end] == b'.' {
             return Some(NameParts {
                 name: &file_name[..index],
-                hash: &file_name[index + 1..hash_end],
+                hash,
                 rest: &file_name[hash_end..],
             });
         }
@@ -387,6 +387,7 @@ mod tests {
         assert_eq!(split_hash("libitoa.rlib"), None);
         assert_eq!(split_hash("itoa-06a19cdac396b6dX.rlib"), None);
         assert_eq!(split_hash("itoa-06a19cdac396b6d9x"), None);
+        assert_eq!(split_hash("a-0123456789abcde\u{e9}x"), None);
     }
 
     #[test]
