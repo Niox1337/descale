@@ -7,10 +7,13 @@ description = "Share Rust build artifacts across git worktrees and AI coding age
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/Niox1337/descale"
 readme = "README.md"
+exclude = ["assets/", ".github/"]
 keywords = ["git-worktree", "target-directory", "build-cache", "disk-usage", "cargo"]
 categories = ["development-tools::cargo-plugins", "development-tools::build-utils", "command-line-utilities"]
 
 [dependencies]
+anstream = "1"
+anstyle = "1"
 clap = { version = "4.6", default-features = false, features = [
     "std",
     "color",
@@ -20,6 +23,14 @@ clap = { version = "4.6", default-features = false, features = [
     "suggestions",
     "derive",
 ] }
+serde_json = { version = "1", default-features = false, features = ["std"] }
+toml_edit = { version = "0.25", default-features = false, features = ["parse", "display"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2.178"
+
+[dev-dependencies]
+tempfile = { version = "3", default-features = false }
 
 [profile.release]
 lto = "thin"
