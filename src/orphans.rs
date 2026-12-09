@@ -127,7 +127,7 @@ fn classify(source_file: &Path, worktrees: &[Known]) -> Option<(PathBuf, Certain
 }
 
 /// Canonicalizes the longest existing prefix of `path` and appends the missing remainder.
-fn lenient_canonical(path: &Path) -> PathBuf {
+pub fn lenient_canonical(path: &Path) -> PathBuf {
     let mut missing = Vec::new();
     let mut existing = path;
     loop {

@@ -349,6 +349,18 @@ fn split_hash(file_name: &str) -> Option<NameParts<'_>> {
     None
 }
 
+/// Profile directories below `root`, such as `debug` or `x86_64-unknown-linux-gnu/release`.
+pub fn profile_roots(root: &Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    collect_profile_roots(root, 0, &mut found);
+    found
+}
+
+/// The unit hash in a file name such as `serde-0123456789abcdef.d`.
+pub fn unit_hash(file_name: &str) -> Option<&str> {
+    split_hash(file_name).map(|parts| parts.hash)
+}
+
 /// Returns the source files listed on the first line of a dep-info file, without those that
 /// belong to a registry, a git checkout or the Rust toolchain.
 fn dep_info_sources(path: &Path) -> Vec<PathBuf> {
@@ -386,6 +398,7 @@ pub fn dep_info_paths(path: &Path) -> Vec<PathBuf> {
     paths.push(current);
     paths
         .into_iter()
+        .filter(|path| !path.is_empty())
         .map(PathBuf::from)
         .filter(|source| source.is_absolute())
         .collect()

@@ -11,6 +11,8 @@ pub enum Error {
     Git(String),
     /// A seed request that cannot be carried out.
     Seed(String),
+    /// A sweep request that cannot be carried out.
+    Sweep(String),
     /// Cargo could not describe the workspace.
     Cargo(String),
     /// An operating system call failed.
@@ -24,7 +26,7 @@ impl fmt::Display for Error {
                 write!(f, "`descale {command}` is not implemented yet")
             }
             Self::Git(message) => write!(f, "git failed: {message}"),
-            Self::Seed(message) => f.write_str(message),
+            Self::Seed(message) | Self::Sweep(message) => f.write_str(message),
             Self::Cargo(message) => write!(f, "cargo failed: {message}"),
             Self::Io { context, source } => write!(f, "{context}: {source}"),
         }

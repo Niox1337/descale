@@ -53,6 +53,135 @@ fn error_message(stderr: &[u8]) -> String {
     message.strip_prefix("error: ").unwrap_or(message).to_owned()
 }
 
+/// Packages of the resolved dependency graph of one workspace.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Packages {
+    /// Every package of the graph as (name with `-` replaced by `_`, version).
+    pub live: BTreeSet<(String, String)>,
+    /// Names of the workspace packages with `-` replaced by `_`.
+    pub workspace: BTreeSet<String>,
+    /// Directories of the packages that are not from a registry or git repository.
+    pub local_roots: Vec<PathBuf>,
+}
+
+/// Asks Cargo for the resolved dependency graph of the workspace rooted at `workspace`.
+///
+/// Cargo runs offline and must not change `Cargo.lock`, so a graph that cannot be resolved
+/// from what is on disk is reported as an error. Cargo needs the manifests of all packages
+/// of every platform, and packages of other platforms are often not downloaded. In that case
+/// the graph is resolved again for the host platform only, which proves that `Cargo.lock`
+/// matches the manifests, and the packages of all platforms are read from `Cargo.lock`.
+pub fn resolve_packages(workspace: &Path) -> Result<Packages, Error> {
+    let complete = metadata(workspace, &["--offline", "--locked"]);
+    let Err(first) = complete else {
+        return complete.and_then(|json| parse_packages(&json));
+    };
+    let host = host_triple(workspace).map_err(|_| first)?;
+    let json = metadata(
+        workspace,
+        &["--offline", "--locked", "--filter-platform", host.as_str()],
+    )?;
+    let mut packages = parse_packages(&json)?;
+    let value: Value = serde_json::from_slice(&json)
+        .map_err(|err| Error::Cargo(format!("unreadable cargo metadata output: {err}")))?;
+    let root = value
+        .get("workspace_root")
+        .and_then(Value::as_str)
+        .ok_or_else(|| Error::Cargo("cargo metadata reported no workspace root".to_owned()))?;
+    let lock_file = Path::new(root).join("Cargo.lock");
+    let text = std::fs::read_to_string(&lock_file).map_err(|source| Error::Io {
+        context: format!("failed to read {}", lock_file.display()),
+        source,
+    })?;
+    let locked = parse_lock_file(&text);
+    if locked.is_empty() {
+        return Err(Error::Cargo(format!("{} lists no packages", lock_file.display())));
+    }
+    packages.live.extend(locked);
+    Ok(packages)
+}
+
+/// Reads the (name, version) pairs of the `[[package]]` tables of a `Cargo.lock` file, with
+/// `-` in names replaced by `_`.
+fn parse_lock_file(text: &str) -> BTreeSet<(String, String)> {
+    let mut packages = BTreeSet::new();
+    let mut current: (Option<String>, Option<String>) = (None, None);
+    let mut finish = |current: &mut (Option<String>, Option<String>)| {
+        if let (Some(name), Some(version)) = std::mem::take(current) {
+            packages.insert((name.replace('-', "_"), version));
+        }
+    };
+    for line in text.lines().map(str::trim) {
+        if line.starts_with('[') {
+            finish(&mut current);
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        let value = value.trim().trim_matches('"').to_owned();
+        match key.trim() {
+            "name" => current.0 = Some(value),
+            "version" => current.1 = Some(value),
+            _ => {}
+        }
+    }
+    finish(&mut current);
+    packages
+}
+
+/// Runs `cargo metadata` for the manifest at the root of `workspace` and returns its output.
+fn metadata(workspace: &Path, extra: &[&str]) -> Result<Vec<u8>, Error> {
+    let output = Command::new("cargo")
+        .current_dir(workspace)
+        .env("RUSTUP_AUTO_INSTALL", "0")
+        .args(["metadata", "--format-version", "1"])
+        .args(extra)
+        .arg("--manifest-path")
+        .arg(workspace.join("Cargo.toml"))
+        .output()
+        .map_err(|source| Error::Io {
+            context: "failed to run cargo".to_owned(),
+            source,
+        })?;
+    if !output.status.success() {
+        return Err(Error::Cargo(error_message(&output.stderr)));
+    }
+    Ok(output.stdout)
+}
+
+fn parse_packages(json: &[u8]) -> Result<Packages, Error> {
+    let value: Value = serde_json::from_slice(json)
+        .map_err(|err| Error::Cargo(format!("unreadable cargo metadata output: {err}")))?;
+    let packages = value
+        .get("packages")
+        .and_then(Value::as_array)
+        .ok_or_else(|| Error::Cargo("cargo metadata reported no packages".to_owned()))?;
+    let members: BTreeSet<&str> = value
+        .get("workspace_members")
+        .and_then(Value::as_array)
+        .map(|ids| ids.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
+    let mut result = Packages::default();
+    for package in packages {
+        let text = |key: &str| package.get(key).and_then(Value::as_str);
+        let (Some(name), Some(version)) = (text("name"), text("version")) else {
+            return Err(Error::Cargo("cargo metadata listed a package without name or version".to_owned()));
+        };
+        let name = name.replace('-', "_");
+        if text("id").is_some_and(|id| members.contains(id)) {
+            result.workspace.insert(name.clone());
+        }
+        if text("source").is_none() {
+            if let Some(dir) = text("manifest_path").and_then(|path| Path::new(path).parent()) {
+                result.local_roots.push(dir.to_path_buf());
+            }
+        }
+        result.live.insert((name, version.to_owned()));
+    }
+    Ok(result)
+}
+
 /// Asks Cargo for the resolved dependency graph of the workspace that contains `dir`.
 ///
 /// With `platform`, dependencies that do not apply to that target triple are left out.
@@ -228,7 +357,7 @@ pub fn build_dirs(value: &Value) -> Result<BuildDirs, Error> {
 mod tests {
     use std::path::PathBuf;
 
-    use super::parse_metadata;
+    use super::{parse_lock_file, parse_metadata, parse_packages};
 
     #[test]
     fn reads_separate_build_directory() {
@@ -264,5 +393,44 @@ mod tests {
         let json = br#"{"packages":[],"target_directory":"/w/target","version":1}"#;
         let dirs = parse_metadata(json).unwrap();
         assert_eq!(dirs.build, dirs.target);
+    }
+
+    #[test]
+    fn collects_the_resolved_packages_and_the_workspace_members() {
+        let json = br#"{"packages":[
+            {"name":"my-app","version":"0.1.0","id":"path+file:///w#my-app@0.1.0","source":null,"manifest_path":"/w/Cargo.toml"},
+            {"name":"serde","version":"1.0.200","id":"registry+x#serde@1.0.200","source":"registry+x","manifest_path":"/r/serde-1.0.200/Cargo.toml"},
+            {"name":"proc-macro2","version":"1.0.86","id":"registry+x#proc-macro2@1.0.86","source":"registry+x","manifest_path":"/r/p/Cargo.toml"}
+        ],"workspace_members":["path+file:///w#my-app@0.1.0"],"target_directory":"/w/target","version":1}"#;
+        let packages = parse_packages(json).unwrap();
+        assert!(packages.live.contains(&("serde".to_owned(), "1.0.200".to_owned())));
+        assert!(packages.live.contains(&("proc_macro2".to_owned(), "1.0.86".to_owned())));
+        assert_eq!(packages.workspace.iter().collect::<Vec<_>>(), ["my_app"]);
+        assert_eq!(packages.local_roots, [PathBuf::from("/w")]);
+    }
+
+    #[test]
+    fn reads_package_versions_from_a_lock_file() {
+        let text = r#"# This file is automatically @generated by Cargo.
+version = 4
+
+[[package]]
+name = "proc-macro2"
+version = "1.0.86"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+dependencies = [
+ "unicode-ident",
+]
+
+[[package]]
+name = "my-app"
+version = "0.1.0"
+"#;
+        let packages = parse_lock_file(text);
+        let expected = [("my_app", "0.1.0"), ("proc_macro2", "1.0.86")];
+        assert_eq!(
+            packages.iter().map(|(n, v)| (n.as_str(), v.as_str())).collect::<Vec<_>>(),
+            expected
+        );
     }
 }
