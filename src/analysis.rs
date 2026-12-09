@@ -108,7 +108,7 @@ pub fn analyze(measured: &[Measured]) -> Analysis {
             }
         }
     }
-    analysis.crates = crates.into_values().collect();
+    analysis.crates = crates.into_values().filter(|krate| krate.wasted > 0).collect();
     analysis
         .crates
         .sort_by(|a, b| b.wasted.cmp(&a.wasted).then_with(|| a.name.cmp(&b.name)));
@@ -226,6 +226,17 @@ mod tests {
         assert_eq!(analysis.duplicated, 40);
         assert_eq!(analysis.crates.len(), 1);
         assert_eq!(analysis.crates[0].name, "proc-macro2");
+    }
+
+    #[test]
+    fn leaves_out_crates_whose_copies_take_no_space() {
+        let all = [
+            measured(&[(key("debug", "syn", "1111111111111111"), 50)], 0),
+            measured(&[(key("debug", "syn", "1111111111111111"), 0)], 0),
+        ];
+        let analysis = analyze(&all);
+        assert_eq!(analysis.duplicated, 0);
+        assert!(analysis.crates.is_empty());
     }
 
     #[test]
