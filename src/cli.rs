@@ -25,6 +25,9 @@ pub enum Command {
         /// Show every worktree instead of the largest ones.
         #[arg(long)]
         all: bool,
+        /// Also summarize the dependency bloat of this workspace, which runs `cargo tree`.
+        #[arg(long)]
+        deps: bool,
         /// With --strict, fail when more than this much is duplicated, for example 500MB (default 100MB).
         #[arg(long, value_name = "SIZE", value_parser = parse_size)]
         max_duplicated: Option<u64>,

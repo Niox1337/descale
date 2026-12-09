@@ -51,12 +51,14 @@ fn run(cli: Cli) -> Result<Outcome, Error> {
     match cli.command {
         Command::Report {
             all,
+            deps,
             max_duplicated,
             max_stale,
         } => report::run(
             &ctx,
             &report::Options {
                 all,
+                deps,
                 max_duplicated: max_duplicated.unwrap_or(report::DEFAULT_LIMIT),
                 max_stale: max_stale.unwrap_or(report::DEFAULT_LIMIT),
             },

@@ -3,9 +3,7 @@
 use std::env;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::mpsc;
 use std::thread;
-use std::time::Duration;
 
 use crate::analysis::{self, Measured};
 use crate::cargo_dirs::{self, BuildDirs};
@@ -16,9 +14,6 @@ use crate::layout::{self, DirUsage};
 use crate::orphans;
 use crate::render::{self, Finding, Report, Skipped};
 use crate::worktree::{self, Worktree};
-
-/// How long the report waits for the dependency summary after it finished measuring.
-const BLOAT_BUDGET: Duration = Duration::from_millis(1500);
 
 /// Number of `cargo metadata` processes that run at the same time.
 const METADATA_PARALLELISM: usize = 8;
@@ -31,6 +26,8 @@ pub const DEFAULT_LIMIT: u64 = 100_000_000;
 pub struct Options {
     /// Show every worktree.
     pub all: bool,
+    /// Add a summary of the dependency bloat of the workspace, which runs `cargo tree`.
+    pub deps: bool,
     /// Duplicated bytes above this are a finding.
     pub max_duplicated: u64,
     /// Bytes of build directories whose worktree git lists as missing above this are a finding.
@@ -47,14 +44,6 @@ pub fn run(ctx: &Context, options: &Options) -> Result<Outcome, Error> {
     };
     let worktrees: Vec<Worktree> = listed.into_iter().filter(|worktree| !worktree.bare).collect();
 
-    let bloat_job = {
-        let ctx = ctx.clone();
-        let (sender, receiver) = mpsc::channel();
-        thread::spawn(move || {
-            let _ = sender.send(crate::deps::summarize(&ctx).ok());
-        });
-        receiver
-    };
     let subdir = workspace_subdir(dir, &worktrees);
 
     let mut skipped = Vec::new();
@@ -122,7 +111,7 @@ pub fn run(ctx: &Context, options: &Options) -> Result<Outcome, Error> {
     let orphans = orphans::find(&worktrees, &configured, &mut walker);
     let analysis = analysis::analyze(&measured);
     let home = home_directory();
-    let bloat = bloat_job.recv_timeout(BLOAT_BUDGET).ok().flatten();
+    let bloat = if options.deps { crate::deps::summarize(ctx).ok() } else { None };
     let mut notes = Vec::new();
     for variable in ["CARGO_TARGET_DIR", "CARGO_BUILD_TARGET_DIR", "CARGO_BUILD_BUILD_DIR"] {
         if env::var_os(variable).is_some() {
