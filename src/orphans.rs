@@ -9,10 +9,11 @@ use crate::worktree::Worktree;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Certainty {
-    /// The sources belong to a worktree that git lists as prunable.
+    /// The sources belong to a worktree that git still lists as prunable.
     Removed,
     /// The sources are gone and lay next to the existing worktrees.
-    Likely,
+    /// They may belong to a project that never was a worktree of this repository.
+    SourcesGone,
 }
 
 #[derive(Debug)]
@@ -28,6 +29,11 @@ pub struct Orphan {
 /// whose sources no longer exist.
 ///
 /// Directories inside a worktree are ignored because they disappear together with it.
+/// A directory is judged by the dep-info files next to its final artifacts, so directories that
+/// hold only intermediate artifacts are never reported.
+///
+/// shortcut: only direct siblings of the configured directories are examined, upgrade when
+/// sharded layouts such as `{workspace-path-hash}` need cleanup support.
 pub fn find(worktrees: &[Worktree], configured: &[PathBuf], walker: &mut Walker) -> Vec<Orphan> {
     let known: Vec<Known> = worktrees
         .iter()
@@ -59,18 +65,15 @@ pub fn find(worktrees: &[Worktree], configured: &[PathBuf], walker: &mut Walker)
             {
                 continue;
             }
-            let usage = layout::scan(&path, walker);
-            let Some(hint) = usage.source_hint else {
+            let Some((source, certainty)) = verdict(&layout::source_hints(&path), &known) else {
                 continue;
             };
-            if let Some((source, certainty)) = classify(&hint, &known) {
-                orphans.push(Orphan {
-                    path: child.path,
-                    bytes: usage.total,
-                    source,
-                    certainty,
-                });
-            }
+            orphans.push(Orphan {
+                path: child.path,
+                bytes: layout::scan(&path, walker).total,
+                source,
+                certainty,
+            });
         }
     }
     orphans.sort_by(|a, b| b.bytes.cmp(&a.bytes).then_with(|| a.path.cmp(&b.path)));
@@ -82,14 +85,26 @@ struct Known {
     prunable: bool,
 }
 
+/// Classifies a build directory from all of its source files. Every file must give the same
+/// answer, otherwise the directory is not reported.
+fn verdict(hints: &[PathBuf], worktrees: &[Known]) -> Option<(PathBuf, Certainty)> {
+    let mut verdicts = hints.iter().map(|hint| classify(hint, worktrees));
+    let first = verdicts.next()??;
+    verdicts
+        .all(|next| next.as_ref() == Some(&first))
+        .then_some(first)
+}
+
 /// Decides whether a source file recorded in a build directory belongs to a removed worktree.
 fn classify(source_file: &Path, worktrees: &[Known]) -> Option<(PathBuf, Certainty)> {
     let source_file = lenient_canonical(source_file);
-    for worktree in worktrees {
-        if source_file.starts_with(&worktree.path) {
-            let removed = worktree.prunable || !worktree.path.exists();
-            return removed.then(|| (worktree.path.clone(), Certainty::Removed));
-        }
+    let owner = worktrees
+        .iter()
+        .filter(|worktree| source_file.starts_with(&worktree.path))
+        .max_by_key(|worktree| worktree.path.components().count());
+    if let Some(worktree) = owner {
+        let removed = worktree.prunable || !worktree.path.exists();
+        return removed.then(|| (worktree.path.clone(), Certainty::Removed));
     }
     if source_file.exists() {
         return None;
@@ -106,7 +121,7 @@ fn classify(source_file: &Path, worktrees: &[Known]) -> Option<(PathBuf, Certain
     worktrees
         .iter()
         .any(|w| w.path.parent() == Some(parent))
-        .then(|| (dead_root.to_path_buf(), Certainty::Likely))
+        .then(|| (dead_root.to_path_buf(), Certainty::SourcesGone))
 }
 
 /// Canonicalizes the longest existing prefix of `path` and appends the missing remainder.
@@ -134,7 +149,7 @@ mod tests {
     use std::fs;
     use std::path::Path;
 
-    use super::{Certainty, Known, classify, find, lenient_canonical};
+    use super::{Certainty, Known, classify, find, lenient_canonical, verdict};
     use crate::disk::Walker;
     use crate::worktree::Worktree;
 
@@ -169,22 +184,48 @@ mod tests {
         let known = [
             Known { path: base.join("repo"), prunable: false },
             Known { path: base.join("stale"), prunable: true },
+            Known { path: base.join("repo/.worktrees/old"), prunable: true },
         ];
 
         let in_live = classify(&base.join("repo/src/lib.rs"), &known);
         assert_eq!(in_live, None);
 
+        let nested = classify(&base.join("repo/.worktrees/old/src/lib.rs"), &known);
+        assert_eq!(nested, Some((base.join("repo/.worktrees/old"), Certainty::Removed)));
+
         let in_pruned = classify(&base.join("stale/src/lib.rs"), &known);
         assert_eq!(in_pruned, Some((base.join("stale"), Certainty::Removed)));
 
         let sibling = classify(&base.join("deleted/crates/a/src/lib.rs"), &known);
-        assert_eq!(sibling, Some((base.join("deleted"), Certainty::Likely)));
+        assert_eq!(sibling, Some((base.join("deleted"), Certainty::SourcesGone)));
 
         let elsewhere = classify(&base.join("elsewhere/lib.rs"), &known);
         assert_eq!(elsewhere, None);
 
         let unrelated = classify(&base.join("x/y/z/lib.rs"), &known);
         assert_eq!(unrelated, None);
+    }
+
+    #[test]
+    fn requires_every_source_to_agree() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = lenient_canonical(dir.path());
+        fs::create_dir_all(base.join("repo")).unwrap();
+        let known = [Known { path: base.join("repo"), prunable: false }];
+
+        let both_gone = [base.join("gone/a/src/lib.rs"), base.join("gone/b/src/lib.rs")];
+        assert_eq!(
+            verdict(&both_gone, &known),
+            Some((base.join("gone"), Certainty::SourcesGone))
+        );
+
+        let mixed = [base.join("gone/a/src/lib.rs"), base.join("repo/src/lib.rs")];
+        assert_eq!(verdict(&mixed, &known), None);
+
+        let different_roots = [base.join("gone/src/lib.rs"), base.join("other/src/lib.rs")];
+        assert_eq!(verdict(&different_roots, &known), None);
+
+        assert_eq!(verdict(&[], &known), None);
     }
 
     #[test]
@@ -198,6 +239,14 @@ mod tests {
         build_dir(&base.join("targets/live"), &base.join("repo/src/lib.rs"));
         build_dir(&base.join("targets/old"), &base.join("old-feature/src/lib.rs"));
         build_dir(&base.join("targets/foreign"), &base.join("other-project/src/lib.rs"));
+        let intermediate_only = base.join("targets/intermediate");
+        fs::create_dir_all(intermediate_only.join("debug/build/itoa/0123456789abcdef/out")).unwrap();
+        fs::write(intermediate_only.join(".rustc_info.json"), "{}").unwrap();
+        fs::write(
+            intermediate_only.join("debug/build/itoa/0123456789abcdef/out/itoa.d"),
+            "out.rlib: src/lib.rs\n",
+        )
+        .unwrap();
 
         let orphans = find(
             &[worktree(&base.join("repo"), false)],
@@ -208,7 +257,7 @@ mod tests {
         assert_eq!(orphans.len(), 1);
         assert_eq!(orphans[0].path, base.join("targets/old"));
         assert_eq!(orphans[0].source, base.join("old-feature"));
-        assert_eq!(orphans[0].certainty, Certainty::Likely);
+        assert_eq!(orphans[0].certainty, Certainty::SourcesGone);
         assert!(orphans[0].bytes >= 50_000);
     }
 }

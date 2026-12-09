@@ -143,7 +143,7 @@ fn orphan_list(out: &mut String, report: &Report<'_>, styles: &Styles) {
         .map(|orphan| {
             let state = match orphan.certainty {
                 Certainty::Removed => "worktree removed",
-                Certainty::Likely => "worktree probably removed",
+                Certainty::SourcesGone => "sources deleted",
             };
             [
                 format_bytes(orphan.bytes),
@@ -153,7 +153,7 @@ fn orphan_list(out: &mut String, report: &Report<'_>, styles: &Styles) {
             ]
         })
         .collect();
-    let _ = writeln!(out, "\n{}", styles.paint(styles.section, "Left behind by removed worktrees"));
+    let _ = writeln!(out, "\n{}", styles.paint(styles.section, "Build directories without sources"));
     table(out, &["SIZE", "BUILD DIR", "BUILT FROM", "STATE"], &rows, &[true, false, false, false], styles);
 }
 
@@ -286,7 +286,7 @@ mod tests {
             path: PathBuf::from("/home/u/targets/old"),
             bytes: 3_000_000_000,
             source: PathBuf::from("/home/u/old"),
-            certainty: Certainty::Likely,
+            certainty: Certainty::SourcesGone,
         }];
         let skipped = [Skipped { path: PathBuf::from("/home/u/gone"), reason: "directory is missing".to_owned() }];
         let report = Report {
@@ -304,7 +304,7 @@ mod tests {
         assert!(text.contains("~/app-x"));
         assert!(text.contains("syn"));
         assert!(text.contains("~/targets/old"));
-        assert!(text.contains("worktree probably removed"));
+        assert!(text.contains("sources deleted"));
         assert!(text.contains("~/gone  directory is missing"));
         assert!(!text.contains('\u{1b}'));
         assert!(render(&report, true).contains('\u{1b}'));

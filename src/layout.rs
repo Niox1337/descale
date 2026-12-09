@@ -6,6 +6,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 
 use crate::disk::Walker;
@@ -16,6 +17,9 @@ const HASH_LEN: usize = 16;
 /// Greatest number of directory levels between the scanned root and a profile directory,
 /// as in `<root>/<target-dir>/<triple>/<profile>`.
 const MAX_PROFILE_DEPTH: usize = 3;
+
+/// Bytes read from the first line of a dep-info file.
+const DEP_INFO_LINE_LIMIT: u64 = 64 * 1024;
 
 /// Upper bound on dep-info files parsed while looking for a source directory.
 const HINT_FILE_LIMIT: usize = 500;
@@ -45,8 +49,6 @@ pub struct DirUsage {
     pub units: BTreeMap<UnitKey, u64>,
     pub incremental: u64,
     pub layouts: BTreeSet<Layout>,
-    /// A source file of a crate that is not downloaded from a registry, when one could be found.
-    pub source_hint: Option<PathBuf>,
 }
 
 impl DirUsage {
@@ -58,9 +60,6 @@ impl DirUsage {
             *self.units.entry(key).or_default() += bytes;
         }
         self.layouts.extend(other.layouts);
-        if self.source_hint.is_none() {
-            self.source_hint = other.source_hint;
-        }
     }
 }
 
@@ -69,20 +68,14 @@ pub fn scan(root: &Path, walker: &mut Walker) -> DirUsage {
     let mut scanner = Scanner {
         walker,
         usage: DirUsage::default(),
-        root_dep_info: Vec::new(),
-        deps_dep_info: Vec::new(),
-        v2_units: Vec::new(),
     };
     scanner.root(root);
-    scanner.finish()
+    scanner.usage
 }
 
 struct Scanner<'a> {
     walker: &'a mut Walker,
     usage: DirUsage,
-    root_dep_info: Vec<PathBuf>,
-    deps_dep_info: Vec<PathBuf>,
-    v2_units: Vec<PathBuf>,
 }
 
 #[derive(Default)]
@@ -151,9 +144,6 @@ impl Scanner<'_> {
                             }
                             None => self.usage.total += bytes,
                         }
-                        if !entry.is_dir && entry.name.ends_with(".d") {
-                            self.deps_dep_info.push(entry.path);
-                        }
                     }
                 }
                 ("build", true) => {
@@ -163,9 +153,6 @@ impl Scanner<'_> {
                     }
                 }
                 _ => {
-                    if !child.is_dir && child.name.ends_with(".d") {
-                        self.root_dep_info.push(child.path.clone());
-                    }
                     self.other(&child.path);
                 }
             }
@@ -225,7 +212,6 @@ impl Scanner<'_> {
                     hash: unit_dir.name.clone(),
                 };
                 *self.usage.units.entry(key).or_default() += bytes;
-                self.v2_units.push(unit_dir.path);
             } else {
                 self.other(&unit_dir.path);
             }
@@ -241,40 +227,6 @@ impl Scanner<'_> {
     fn other(&mut self, path: &Path) {
         let bytes = self.walker.size(path);
         self.usage.total += bytes;
-    }
-
-    fn finish(mut self) -> DirUsage {
-        let from_files = self
-            .root_dep_info
-            .iter()
-            .chain(&self.deps_dep_info)
-            .take(HINT_FILE_LIMIT)
-            .find_map(|path| dep_info_source(path));
-        self.usage.source_hint = from_files.or_else(|| {
-            let mut parsed = 0;
-            for unit in &self.v2_units {
-                let Ok(entries) = fs::read_dir(unit.join("out")) else {
-                    continue;
-                };
-                let mut names: Vec<PathBuf> = entries
-                    .filter_map(Result::ok)
-                    .map(|entry| entry.path())
-                    .filter(|path| path.extension().is_some_and(|ext| ext == "d"))
-                    .collect();
-                names.sort();
-                for path in names {
-                    if parsed >= HINT_FILE_LIMIT {
-                        return None;
-                    }
-                    parsed += 1;
-                    if let Some(source) = dep_info_source(&path) {
-                        return Some(source);
-                    }
-                }
-            }
-            None
-        });
-        self.usage
     }
 }
 
@@ -292,6 +244,55 @@ pub fn looks_like_build_dir(dir: &Path) -> bool {
     entries
         .filter_map(Result::ok)
         .any(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()) && is_profile_root(&entry.path()))
+}
+
+/// Reads the source files of workspace crates from the dep-info files that sit next to the
+/// final artifacts of each profile. Build directories that hold only intermediate artifacts
+/// have no such files and yield nothing.
+pub fn source_hints(root: &Path) -> Vec<PathBuf> {
+    let mut profiles = Vec::new();
+    collect_profile_roots(root, 0, &mut profiles);
+    let mut hints = BTreeSet::new();
+    let mut parsed = 0;
+    for profile in profiles {
+        let Ok(entries) = fs::read_dir(&profile) else {
+            continue;
+        };
+        let mut files: Vec<PathBuf> = entries
+            .filter_map(Result::ok)
+            .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
+            .map(|entry| entry.path())
+            .filter(|path| path.extension().is_some_and(|ext| ext == "d"))
+            .collect();
+        files.sort();
+        for file in files {
+            if parsed >= HINT_FILE_LIMIT {
+                return hints.into_iter().collect();
+            }
+            parsed += 1;
+            hints.extend(dep_info_source(&file));
+        }
+    }
+    hints.into_iter().collect()
+}
+
+fn collect_profile_roots(dir: &Path, depth: usize, found: &mut Vec<PathBuf>) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut children: Vec<PathBuf> = entries
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+        .map(|entry| entry.path())
+        .collect();
+    children.sort();
+    for child in children {
+        if is_profile_root(&child) {
+            found.push(child);
+        } else if depth + 1 < MAX_PROFILE_DEPTH {
+            collect_profile_roots(&child, depth + 1, found);
+        }
+    }
 }
 
 fn is_profile_root(dir: &Path) -> bool {
@@ -338,8 +339,11 @@ fn split_hash(file_name: &str) -> Option<NameParts<'_>> {
 /// Returns the first source file listed in a dep-info file, unless it belongs to a registry,
 /// a git checkout or the Rust toolchain.
 fn dep_info_source(path: &Path) -> Option<PathBuf> {
-    let text = fs::read_to_string(path).ok()?;
-    let line = text.lines().next()?;
+    let mut line = String::new();
+    let file = fs::File::open(path).ok()?;
+    BufReader::new(file.take(DEP_INFO_LINE_LIMIT))
+        .read_line(&mut line)
+        .ok()?;
     let (_, sources) = line.split_once(": ")?;
     let mut source = String::new();
     let mut chars = sources.trim_start().chars().peekable();
