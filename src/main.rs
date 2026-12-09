@@ -5,6 +5,7 @@ mod disk;
 mod error;
 mod layout;
 mod orphans;
+mod render;
 mod worktree;
 
 use std::process::ExitCode;
