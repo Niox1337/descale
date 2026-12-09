@@ -148,12 +148,19 @@ pub fn resolve_packages(workspace: &Path) -> Result<Packages, Error> {
 
 /// A `[[package]]` table of `Cargo.lock`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct LockedPackage {
+pub struct LockedPackage {
     /// Name with `-` replaced by `_`.
-    name: String,
-    version: String,
+    pub name: String,
+    pub version: String,
     /// The table has no `source`, so the package is a path package.
-    local: bool,
+    pub local: bool,
+}
+
+/// Reads the packages a `Cargo.lock` file lists. A file that cannot be read lists none.
+pub fn read_lock_file(path: &Path) -> Vec<LockedPackage> {
+    std::fs::read_to_string(path)
+        .map(|text| parse_lock_file(&text))
+        .unwrap_or_default()
 }
 
 /// Reads the `[[package]]` tables of a `Cargo.lock` file.
