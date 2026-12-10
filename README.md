@@ -11,7 +11,6 @@ descale is a Cargo companion CLI for people who work on one Rust repository in m
 [![CI](https://github.com/Niox1337/descale/actions/workflows/ci.yml/badge.svg)](https://github.com/Niox1337/descale/actions/workflows/ci.yml)
 ![License MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue)
 ![MSRV 1.85](https://img.shields.io/badge/MSRV-1.85-orange)
-![Platforms macOS and Linux](https://img.shields.io/badge/platforms-macOS%20%7C%20Linux-lightgrey)
 
 ## What you get
 
