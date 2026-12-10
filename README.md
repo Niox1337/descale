@@ -14,7 +14,7 @@ descale is a Cargo companion CLI for people who work on one Rust repository in m
 
 ## What you get
 
-- **Much faster first builds.** A new nushell worktree was built in about 20 s with seeding instead of 67 to 74 s.
+- **Much faster first builds.** A new nushell worktree was built in about 20 s with seeding instead of 67 to 74 s, and in under 6 s with `--reuse-embedded-paths`.
 - **Much less disk.** The same worktree added about 0.5 GB instead of 6.2 GB.
 - **Safe cleanup.** `descale cache sweep` frees stale `target/` data across all worktrees without a full `cargo clean` and without cooling the builds you still use.
 - **Answers instead of guesses.** Find out where the space went, why Cargo keeps rebuilding and which dependencies bloat the build.
@@ -28,6 +28,10 @@ Debug builds of one extra worktree made from the same commit, measured on an oth
 |---|---|---|---|---|
 | [starship](https://github.com/starship/starship), 254 crates | macOS, APFS | 25 to 26 s, 2.1 to 2.2 GB | 0.9 to 1.2 s, then 11 s | 0.80 to 0.87 GB |
 | [nushell](https://github.com/nushell/nushell), 582 crates | macOS, APFS | 67 to 74 s, 6.2 GB | 6.5 to 6.7 s, then 10 to 15 s | 0.43 to 0.50 GB |
+| starship with `--reuse-embedded-paths` | macOS, APFS | 25 to 26 s, 2.1 to 2.2 GB | 0.7 to 1.0 s, then 0.3 s | 2 MB |
+| nushell with `--reuse-embedded-paths` | macOS, APFS | 67 to 74 s, 6.2 GB | 2.5 to 4.9 s, then 0.7 s | 7 MB |
+
+Both projects have a crate that keeps the path of its worktree in what it compiles, so by default it is compiled again. [`--reuse-embedded-paths`](docs/commands.md#descale-worktree-seed-source) reuses it too, and the program names the source worktree until Cargo rebuilds that crate.
 
 ## Install
 
