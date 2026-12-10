@@ -3,12 +3,12 @@ name = "descale"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.85"
-description = "Share Rust build artifacts across git worktrees and AI coding agents with copy-on-write, sweep stale target/ data and spot dependency bloat."
+description = "Share Rust target directory builds across git worktrees and AI coding agents with copy-on-write (APFS clonefile, btrfs and XFS reflink), sweep stale build data and find dependency bloat."
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/Niox1337/descale"
 readme = "README.md"
 exclude = ["assets/", ".github/"]
-keywords = ["git-worktree", "target-directory", "build-cache", "disk-usage", "cargo"]
+keywords = ["git-worktree", "target-directory", "build-cache", "reflink", "cargo"]
 categories = ["development-tools::cargo-plugins", "development-tools::build-utils", "command-line-utilities"]
 
 [dependencies]
