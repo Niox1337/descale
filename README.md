@@ -1,59 +1,44 @@
 <p align="center">
-  <img src="assets/banner.png" alt="descale: share Rust builds across git worktrees and AI agents. A single copy-on-write target directory fans out to agent-1, agent-2 and feature-x at +0 GB each." width="100%">
+  <img src="assets/banner.png" alt="descale shares Rust builds across git worktrees and AI agents. A single copy-on-write target directory fans out to agent-1, agent-2 and feature-x at +0 GB each." width="100%">
 </p>
 
-# descale
+# descale, the Rust `target/` directory manager for git worktrees
 
-**Share Rust build artifacts across git worktrees and AI coding agents. Stop every worktree from recompiling the same dependencies and filling your disk with duplicate `target/` directories.**
+**Stop every git worktree from recompiling the same Rust dependencies and filling your disk with duplicate `target/` directories.**
 
-descale is a Cargo companion CLI that seeds new worktrees from existing builds with copy-on-write, sweeps stale `target/` data without a full `cargo clean`, explains why Cargo keeps rebuilding, and points out dependency bloat.
+descale is a Cargo companion CLI for people who work on one Rust repository in many places at once, with git worktrees or with AI coding agents running side by side. It seeds a new worktree from an existing build with copy-on-write (APFS `clonefile` on macOS, btrfs and XFS reflinks on Linux, plain copy elsewhere), so the first `cargo build` compiles very little and the new worktree needs only a fraction of the disk space.
 
 [![CI](https://github.com/Niox1337/descale/actions/workflows/ci.yml/badge.svg)](https://github.com/Niox1337/descale/actions/workflows/ci.yml)
-![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue)
+![License MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue)
 ![MSRV 1.85](https://img.shields.io/badge/MSRV-1.85-orange)
+![Platforms macOS and Linux](https://img.shields.io/badge/platforms-macOS%20%7C%20Linux-lightgrey)
 
-## What it does for you
+## What you get
 
-Debug builds of one extra worktree made from the same commit, measured on an otherwise idle machine (M-series Mac, 10 cores, and an aarch64 Linux VM on the same Mac). Times are for the worktree's first `cargo build`, disk is what the new worktree added.
+- **Much faster first builds.** A new nushell worktree was built in about 20 s with seeding instead of 67 to 74 s.
+- **Much less disk.** The same worktree added about 0.5 GB instead of 6.2 GB.
+- **Safe cleanup.** `descale cache sweep` frees stale `target/` data across all worktrees without a full `cargo clean` and without cooling the builds you still use.
+- **Answers instead of guesses.** Find out where the space went, why Cargo keeps rebuilding and which dependencies bloat the build.
+- **Nothing to configure.** No daemon, no shared directory, no wrapper around Cargo. Every worktree keeps its own private build directory.
 
-| Project | Where | Plain `cargo build` | Seeded: seed, then first build | Disk added when seeded |
+## Results
+
+Debug builds of one extra worktree made from the same commit, measured on an otherwise idle machine (M-series Mac with 10 cores). Times are for the worktree's first `cargo build`, disk is what the new worktree added.
+
+| Project | Where | Plain `cargo build` | Seeded, seed then first build | Disk added when seeded |
 |---|---|---|---|---|
 | [starship](https://github.com/starship/starship), 254 crates | macOS, APFS | 25 to 26 s, 2.1 to 2.2 GB | 0.9 to 1.2 s, then 11 s | 0.80 to 0.87 GB |
 | [nushell](https://github.com/nushell/nushell), 582 crates | macOS, APFS | 67 to 74 s, 6.2 GB | 6.5 to 6.7 s, then 10 to 15 s | 0.43 to 0.50 GB |
 
-## The problem: one repository, many `target/` directories
+## Install
 
-Parallel work on one Rust repository is now normal. You keep git worktrees for several branches, or you run AI coding agents such as Claude Code, Codex or Cursor side by side, each in its own worktree. Every worktree then:
-
-- gets its own `target/` directory,
-- compiles the whole dependency tree from scratch on its first build,
-- and adds another 10 to 30 GB to your disk.
-
-The common workarounds each break something.
-
-| Workaround | What goes wrong |
-|---|---|
-| One shared `CARGO_TARGET_DIR` | Cargo locks the build directory, so parallel builds queue behind each other, and binaries from different worktrees overwrite one another. |
-| One shared `CARGO_BUILD_BUILD_DIR` | A single `cargo clean` in any worktree wipes the cache for all of them. |
-| `cargo clean` in every worktree | The disk is free again, but the next build starts cold. |
-| sccache | Helps with compiler output, but each worktree still keeps its own full `target/` and the setup is heavy for a laptop. |
-
-descale takes a different route. Every worktree keeps its own private build directory, but new worktrees start from an existing build through copy-on-write, so the shared parts cost no extra disk and no recompilation.
-
-## Who it is for
-
-- Developers who keep several git worktrees of a Rust project.
-- Anyone running multiple AI coding agents in parallel on a Rust codebase.
-- Teams whose `target/` directories grow to tens of gigabytes and who are tired of `cargo clean`.
-- CI pipelines and agent orchestrators that want to catch build directory and dependency regressions.
-
-## Installation
-
-Install it from crates.io with Rust 1.85 or newer:
+Install it from crates.io with Rust 1.85 or newer.
 
 ```sh
 cargo install descale
 ```
+
+descale runs on macOS and Linux. Copy-on-write needs APFS, btrfs or XFS with reflinks. Any other file system, such as ext4, falls back to a plain copy that still saves the compile time.
 
 ## Quick start
 
@@ -61,41 +46,35 @@ cargo install descale
 # See where the disk goes across all worktrees of the repository
 descale report
 
-# Make a worktree for a new branch or agent and seed it from a built one
+# Create a worktree for a new branch or agent and seed it from a built one
 git worktree add ../feature-x
 cd ../feature-x
 descale worktree seed ../main-repo
 cargo build            # compiles only what seed could not reuse
 
-# Clean stale artifacts across worktrees without wiping warm dependencies
+# Free stale build data across worktrees, then check what else is wasteful
 descale cache sweep --dry-run
 descale cache sweep
-
-# Find out why builds are not shared
 descale cache why
-
-# Dependency bloat and feature hints
 descale deps
-descale trim
 ```
 
-Every command accepts `--json` for one machine readable document on standard output. `--strict` turns findings into exit status 2
+Every command accepts `--json` for one machine readable document on standard output. `--strict` turns findings into exit status 2.
 
 ## Commands
 
-### `descale report`
+| Command | What it does |
+|---|---|
+| `descale report` | Shows how much disk every worktree's build directory uses, how much of it is duplicated, and which leftovers of removed worktrees can go. Read only, zero configuration. |
+| `descale worktree seed <source>` | Clones the compiled crates of a built worktree into the current one with copy-on-write, so its first `cargo build` compiles very little. |
+| `descale cache sweep` | Removes stale incremental data, unused dependency versions and leftovers of removed worktrees, and keeps everything it cannot prove stale. |
+| `descale cache why` | Explains why Cargo builds of the same package are not shared, such as differing `RUSTFLAGS`, features, profiles or toolchains. |
+| `descale deps` | Finds crates compiled in several versions, heavy direct dependencies, proc macros and build scripts, and says how to remove the bloat. |
+| `descale trim` | Proposes smaller Cargo feature sets such as replacing `tokio = { features = ["full"] }`, and with `--fix` applies and verifies them. |
 
-Read only and zero configuration. It finds every worktree of the repository, asks Cargo where each one builds, and measures all build directories in one pass.
+See the [command reference](docs/commands.md) for every option and the rules behind each command.
 
-- Leads with one line such as `7.7 GB in 5 worktrees, 2.5 GB duplicated (32%)`, then a table with a usage bar per worktree. Seeded worktrees add almost nothing to the duplicated figure, and a repository without duplicates says `nothing duplicated`.
-- Shows how much of each build directory is incremental cache and how much is dependency builds that another worktree already holds.
-- Ranks the crates whose copies waste the most space.
-- Lists build directories whose sources are gone, such as leftovers of a removed worktree that built into an external `target-dir`. `worktree gone` means git still lists the worktree as missing, `sources gone` means the sources were deleted and the directory may belong to another project.
-- Ends with next steps that name the command to run, for example `descale cache sweep --dry-run` for the leftovers or `descale worktree seed` for duplicated builds. On a file system that cannot share blocks it says that seeding saves compile time but not disk.
-- With `--deps` it adds a one line summary of the dependency bloat of the workspace, which runs `cargo tree`.
-- Understands both build directory layouts (`deps/` and `.fingerprint/` before Cargo 1.100, `build/<package>/<hash>/` since) and honors `target-dir`, `build-dir` and their environment variables.
-
-The output fits the terminal. Columns are dropped from the least important one (the bars, then the branch) and long paths are cut in the middle before anything else goes. The table lists the 12 largest worktrees and sums up the rest in one row, worktrees without any build are counted in a line below, and `--all` lists every worktree. Colors follow `NO_COLOR` and are left out when the output is piped, where paths stay whole and the width comes from `COLUMNS` if you set it.
+### Example output of `descale report`
 
 ```text
 7.7 GB in 5 worktrees, 2.5 GB duplicated (32%)
@@ -116,60 +95,29 @@ Next steps
     `cd ~/code/bench/base2 && cargo clean && descale worktree seed ~/code/bench/starship`.
 ```
 
-In that listing `base1` and `base2` were built from scratch and `seed1` and `seed2` were seeded. A dependency build counts as duplicated when the same crate with the same hash exists in more than one worktree, and the copy in the earliest listed worktree is the reference. Blocks that clones share are counted once, so seeded worktrees show almost no duplication. The packages of the workspace itself are left out because Cargo rebuilds them in every worktree.
+In this listing `base1` and `base2` were built from scratch and `seed1` and `seed2` were seeded. Blocks that clones share are counted once, so seeded worktrees show almost no duplication.
 
-### `descale worktree seed <source>`
+## Why Rust projects waste so much disk with git worktrees
 
-Run it inside a new worktree. It clones the compiled crates of the `<source>` worktree into the current one, so the first `cargo build` compiles only the crates that cannot be reused, often none, and later builds only rebuild what you changed.
+Every git worktree of a Rust project gets its own `target/` directory. Each one compiles the whole dependency tree from scratch on its first build and adds another 10 to 30 GB to your disk. Running several AI coding agents in parallel makes this worse, because each agent needs its own worktree.
 
-- macOS uses `clonefile` on APFS, Linux uses reflinks (`FICLONE`) on XFS and btrfs. Any other file system, or a source on another volume, falls back to a plain copy and says so.
-- Third party crates are cloned. The crates of the worktree itself are cloned too, and Cargo only trusts them by the modification time of their source files, so seed fixes the times in the new worktree. A source file that is byte for byte identical to the source worktree's gets the source's modification time, and every changed or new file is touched. The same goes for the files that build scripts watch outside of their crate and for the files that symbolic links lead to. Cargo then rebuilds exactly the crates that depend on a changed file. The contents of your files are never modified. `--no-workspace` clones only third party crates and leaves your files alone.
-- Cargo records some paths of a crate as absolute paths of the worktree it was built in. A crate that includes a file outside of its own directory or through a symbolic link, embeds `env!("CARGO_MANIFEST_DIR")` in what it compiles for anything but including a file (code that is not compiled into a unit, such as `#[cfg(test)]` code in a library, does not count, except in a package at the root of the worktree), or names the source worktree in its build script output is not cloned, because the new worktree would look at or embed the source's files. Seed lists these crates and Cargo compiles them.
-- A worktree that already has builds of its own crates keeps its file times and gets third party crates only.
-- Build script output that contains the source path is left out, except generated Rust files, which the compiler reads while compiling.
-- Every path is cloned to a temporary name and renamed into place with fingerprints last, so an interrupted run leaves nothing Cargo would trust. Existing units are never overwritten.
-- It takes Cargo's own locks, so it refuses while either side is building.
-- `--dry-run` shows what would be cloned.
+The usual workarounds each break something.
 
-### `descale cache sweep`
+| Workaround | What goes wrong |
+|---|---|
+| One shared `CARGO_TARGET_DIR` | Cargo locks the build directory, so parallel builds queue behind each other, and binaries from different worktrees overwrite one another. |
+| One shared `CARGO_BUILD_BUILD_DIR` | A single `cargo clean` in any worktree wipes the cache for all of them. |
+| `cargo clean` in every worktree | The disk is free again, but the next build starts cold. |
+| sccache | Helps with compiler output, but each worktree still keeps its own full `target/` and the setup is heavy for a laptop. |
 
-Cleans the build directories of all worktrees without a `cargo clean`:
+descale takes a different route. Every worktree keeps its own private build directory, and new worktrees start from an existing build through copy-on-write, so the shared parts cost no extra disk and no recompilation.
 
-- incremental data that has not been touched for `--max-age` days (default 14), and superseded sessions,
-- dependency builds of crate versions that no worktree resolves to anymore,
-- build directories whose worktree git lists as missing or whose sources were deleted (the latter only with `--include-unmatched`).
+## Who it is for
 
-It keeps anything it cannot prove stale. Directories shared with other projects, units of unknown version, directories Cargo is using (checked through its lock files) and recently used leftovers are left alone. The `Cargo.lock` files of nested workspaces inside a worktree and, for a build directory outside the worktrees such as a global `CARGO_TARGET_DIR`, of clones up to two levels beside the worktrees count as in use. A worktree moved with plain `mv` is found through its `.git` file and counts at its new place, run `git worktree repair` to tell git. A worktree that is gone from where git lists it and cannot be found nearby is treated as removed. Without `--yes` it prints the plan and asks, without a terminal it refuses, `--dry-run` only lists. Reported sizes are allocated bytes, and the output says when blocks are shared with files outside the swept directories.
-
-### `descale cache why`
-
-Explains why Cargo builds of the same package are not shared, from what Cargo wrote into the fingerprint files. It names the cause per package and prints one suggestion per cause:
-
-- `RUSTFLAGS` or environment variables that differ, including variables a build script tracks,
-- feature sets that differ through feature unification (`-p a` against `--workspace`, dev dependencies),
-- different profiles, toolchains or `--target`, and the build-override profile that `cargo check` and `cargo build` use for proc macros and build scripts,
-- left over copies from an earlier configuration.
-
-`cargo build`, `check`, `clippy`, `doc` and `test` keep separate builds by design and are shown on their own line instead of as waste. A separate rust-analyzer target directory or a non-host `--target` directory is kept apart the same way.
-
-### `descale deps`
-
-Dependency bloat of the workspace in the current directory, from the resolved graph and from what is on disk:
-
-- crates compiled in several versions, who pulls each version in, how large each is, and whether upgrading, raising a requirement or waiting for a dependency would remove it (checked against the local registry index cache, offline),
-- crates compiled several times with different features or for build scripts and for the target,
-- the weight of every direct dependency: transitive crates, crates only reachable through it, bytes and proc macros,
-- the heaviest proc macros and build scripts.
-
-The numbers follow `cargo tree` (the tool compares them in its tests against it). It never uses the network and never writes `Cargo.lock`.
-
-### `descale trim`
-
-Proposes smaller Cargo feature sets for dependencies that enable an umbrella feature such as `tokio = { features = ["full"] }` or a heavy default. It scans the dependency's own source for what each feature gates, looks for uses in your workspace, and proposes only changes that stop at least one crate from being compiled. A feature whose effect cannot be attributed, that also changes internal code, that switches to other code or that depends on the platform is always kept.
-
-`descale trim` only reports, it never edits anything. `descale trim --fix` edits `Cargo.toml` (comments and formatting are preserved), verifies each change with `cargo check` and a test build of the workspace and of every affected member, bisects when something breaks and restores the original manifest and `Cargo.lock` byte for byte. It applies only proposals of high confidence, which means the compiled crate set is the only thing that changes. `--apply-medium` also applies medium confidence ones, `--run-tests` runs the tests as part of the verification, and `--allow-dirty` permits editing manifests with uncommitted changes. A run that is killed is undone by the next `descale trim`.
-
-Experimental in 0.1.0. Verification catches changes that stop compiling but cannot see changes that compile and behave differently, and a change is not verified on platforms other than yours. Review the diff before you commit it.
+- Developers who keep several git worktrees of a Rust project.
+- Anyone running multiple AI coding agents in parallel on a Rust codebase.
+- Teams whose `target/` directories grow to tens of gigabytes and who are tired of `cargo clean`.
+- CI pipelines and agent orchestrators that want to catch build directory and dependency regressions.
 
 ## How descale compares
 
@@ -184,16 +132,6 @@ Experimental in 0.1.0. Verification catches changes that stop compiling but cann
 | [cargo-deny](https://github.com/EmbarkStudios/cargo-deny) | No | No | No | Duplicate versions, licenses, advisories |
 
 descale works well next to these tools. Keep cargo-machete or cargo-deny in CI if you already use them.
-
-## Known limits
-
-- The Cargo workspace is looked up below the worktree root of the directory you run in. A worktree without that directory is listed as skipped.
-- Seeding only helps when the source and the destination agree on `RUSTFLAGS`, profile and toolchain, otherwise Cargo recompiles what it cannot reuse. Debug information in reused crates names the source worktree's paths.
-- Sharing is detected through the first data block of each file of at least 32 KiB, and of every file in units that look cloned. Partially rewritten files and small files outside cloned units count in full. On macOS that costs one open per checked file, so `report` takes seconds on build directories with 100,000 files.
-- Blocks shared with files outside the measured directories (backups, snapshots) still count as used.
-- `report` applies a `CARGO_TARGET_DIR` of your shell to every worktree and says so.
-- Windows: the code compiles, nothing was run there. Hard links count once on Unix only, block sharing is not detected and locks are not held.
-- Sizes are allocated bytes in decimal units.
 
 ## FAQ
 
@@ -216,6 +154,10 @@ Run `descale cache sweep`. It removes stale incremental data, dependency builds 
 ### Does copy-on-write seeding work on my file system?
 
 Copy-on-write needs APFS (macOS), btrfs or XFS with reflinks. On other file systems such as ext4 or NTFS, descale falls back to a plain copy, which still saves the compile time but not the disk space, and it tells you which happened.
+
+## Contributing
+
+Bug reports, ideas and pull requests are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) to get started and [SECURITY.md](SECURITY.md) before reporting a vulnerability.
 
 ## License
 
