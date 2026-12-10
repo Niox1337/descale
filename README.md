@@ -12,7 +12,7 @@ descale is a Cargo companion CLI that seeds new worktrees from existing builds w
 ![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue)
 ![MSRV 1.85](https://img.shields.io/badge/MSRV-1.85-orange)
 
-> **Status:** 0.1.0 candidate. `report`, `worktree seed`, `cache sweep`, `cache why` and `deps` are implemented, reviewed on real repositories and covered by tests. `trim` is experimental, see its section. Developed and measured on macOS (APFS) and Linux (XFS, btrfs, ext4). The Windows code compiles but has not been run.
+> **Status:** 0.1.0. `report`, `worktree seed`, `cache sweep`, `cache why` and `deps` are implemented, reviewed on real repositories and covered by tests. `trim` is experimental, see its section. Developed and measured on macOS (APFS) and Linux (XFS, btrfs, ext4). The Windows code compiles but has not been run.
 
 ## What it does for you
 
@@ -57,10 +57,10 @@ descale takes a different route. Every worktree keeps its own private build dire
 
 ## Installation
 
-Build it from source with Rust 1.85 or newer:
+Install it from crates.io with Rust 1.85 or newer:
 
 ```sh
-cargo install --git https://github.com/Niox1337/descale
+cargo install descale
 ```
 
 ## Quick start
