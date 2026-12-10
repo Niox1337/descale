@@ -116,7 +116,16 @@ fn run(cli: Cli) -> Result<Outcome, Error> {
                     source,
                     dry_run,
                     no_workspace,
+                    reuse_embedded_paths,
                 },
-        } => seed::run(&ctx, &source, dry_run, !no_workspace),
+        } => seed::run(
+            &ctx,
+            &source,
+            seed::Options {
+                dry_run,
+                workspace: !no_workspace,
+                reuse_embedded_paths,
+            },
+        ),
     }
 }

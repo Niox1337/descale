@@ -333,6 +333,8 @@ pub fn seed_json(summary: &Summary) -> String {
         "already_present": summary.present,
         "left_out_local_packages": summary.local_packages,
         "left_out_workspace_packages": summary.pinned,
+        "reused_embedded_path_packages": summary.embedded,
+        "reusable_with_embedded_paths": summary.embeddable,
         "workspace_reused": summary.workspace,
         "workspace_note": summary.workspace_note,
         "workspace_units": summary.local_units,
@@ -467,6 +469,28 @@ pub fn seed_summary(summary: &Summary, home: Option<&Path>, color: bool) -> Stri
             "  Left out {count} build{} whose output refers to the source directory, Cargo reruns {} on demand",
             if count == 1 { "" } else { "s" },
             if count == 1 { "it" } else { "them" }
+        );
+    }
+    let names = |packages: &std::collections::BTreeSet<String>| {
+        let mut listed: Vec<&str> = packages.iter().take(3).map(String::as_str).collect();
+        let more = format!("{} more", packages.len().saturating_sub(3));
+        if packages.len() > 3 {
+            listed.push(&more);
+        }
+        listed.join(", ")
+    };
+    if !summary.embedded.is_empty() {
+        let _ = writeln!(
+            out,
+            "  Reused builds of {} that keep the path of the source worktree. Until Cargo rebuilds them they still name {source}.",
+            names(&summary.embedded)
+        );
+    }
+    if !summary.embeddable.is_empty() {
+        let _ = writeln!(
+            out,
+            "  To reuse {} too, pass --reuse-embedded-paths. Their builds then name {source} until Cargo rebuilds them.",
+            names(&summary.embeddable)
         );
     }
     if summary.present > 0 {

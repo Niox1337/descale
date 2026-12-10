@@ -149,6 +149,98 @@ fn rebuilds_a_crate_of_the_worktree_whose_sources_differ() {
     assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "value=2");
 }
 
+/// A workspace that keeps its path in what it compiles: the root package through code its
+/// build script generates, a package below it through `env!`.
+fn repo_that_embeds_its_path(root: &std::path::Path) -> std::path::PathBuf {
+    let repo = root.join("repo");
+    write(
+        &repo,
+        "Cargo.toml",
+        "[workspace]\nmembers = [\"stamp\"]\n\n[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\nstamp = { path = \"stamp\" }\n",
+    );
+    write(
+        &repo,
+        "build.rs",
+        r##"fn main() {
+    println!("cargo:rerun-if-changed=note.txt");
+    let root = std::env::var("CARGO_MANIFEST_DIR").unwrap();
+    let out = std::env::var("OUT_DIR").unwrap();
+    let code = format!(
+        "pub const ROOT: &str = r\"{root}\";\npub const NOTE: &str = include_str!(r\"{root}/note.txt\");\n"
+    );
+    std::fs::write(format!("{out}/info.rs"), code).unwrap();
+}
+"##,
+    );
+    write(&repo, "note.txt", "note");
+    write(
+        &repo,
+        "src/main.rs",
+        "include!(concat!(env!(\"OUT_DIR\"), \"/info.rs\"));\nfn main() {\n    println!(\"{ROOT}|{NOTE}|{}\", stamp::DIR);\n}\n",
+    );
+    write(
+        &repo,
+        "stamp/Cargo.toml",
+        "[package]\nname = \"stamp\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    );
+    write(
+        &repo,
+        "stamp/src/lib.rs",
+        "pub const DIR: &str = env!(\"CARGO_MANIFEST_DIR\");\n",
+    );
+    write(&repo, ".gitignore", "target\n");
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-q", "-m", "initial"]);
+    repo
+}
+
+#[cfg(unix)]
+#[test]
+fn reuses_builds_that_embed_their_path_only_when_asked() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let repo = repo_that_embeds_its_path(&root);
+    run("cargo", &repo, &["build", "-q", "--offline"]);
+    let worktree = |name: &str| {
+        let path = root.join(name);
+        git(
+            &repo,
+            &["worktree", "add", "-q", path.to_str().unwrap(), "-b", name],
+        );
+        path
+    };
+    let seed = |dir: &std::path::Path, extra: &[&str]| {
+        let mut args = vec!["worktree", "seed", repo.to_str().unwrap()];
+        args.extend_from_slice(extra);
+        String::from_utf8(descale(dir, &args).stdout).unwrap()
+    };
+
+    let careful = worktree("careful");
+    let seeded = seed(&careful, &[]);
+    assert!(seeded.contains("pass --reuse-embedded-paths"), "{seeded}");
+    let build = run("cargo", &careful, &["build", "-v", "--offline"]);
+    let log = String::from_utf8_lossy(&build.stderr);
+    assert!(log.contains("Compiling stamp"), "{log}");
+
+    let fast = worktree("fast");
+    let seeded = seed(&fast, &["--reuse-embedded-paths"]);
+    assert!(seeded.contains("Reused builds of app, stamp"), "{seeded}");
+    let build = run("cargo", &fast, &["build", "-v", "--offline"]);
+    let log = String::from_utf8_lossy(&build.stderr);
+    assert!(!log.contains("Compiling"), "{log}");
+
+    // A later compile reads the generated code, which has to name the new worktree.
+    write(&repo, "note.txt", "changed in the source");
+    let main = fast.join("src/main.rs");
+    let code = std::fs::read_to_string(&main).unwrap();
+    std::fs::write(&main, format!("{code}// edited\n")).unwrap();
+    let output = run("cargo", &fast, &["run", "-q", "--offline"]);
+    let output = String::from_utf8_lossy(&output.stdout);
+    let expected = format!("{}|note|{}", fast.display(), repo.join("stamp").display());
+    assert_eq!(output.trim(), expected);
+}
+
 /// Writes a file below `root`, creating its directory.
 fn write(root: &std::path::Path, relative: &str, text: &str) {
     let path = root.join(relative);

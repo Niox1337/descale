@@ -29,6 +29,12 @@ pub(super) enum Verdict {
     /// The build can be reused, `watched` are paths relative to the worktree root that Cargo
     /// checks outside of the directory of the package.
     Portable { watched: Vec<PathBuf> },
+    /// The build checks the files of its own worktree but keeps a path of the source in what
+    /// was compiled, so reusing it is the choice of the user.
+    Embeds {
+        reason: String,
+        watched: Vec<PathBuf>,
+    },
     /// The build would look at or bake in the files of the source worktree.
     Pinned(String),
 }
@@ -47,9 +53,18 @@ impl SourceTree<'_> {
 #[derive(Default)]
 pub(super) struct Checker {
     manifest_dir: HashMap<(PathBuf, bool), bool>,
+    /// Builds that keep a path of the source are to be reused.
+    pub reuse_embedded_paths: bool,
 }
 
 impl Checker {
+    pub fn new(reuse_embedded_paths: bool) -> Self {
+        Checker {
+            reuse_embedded_paths,
+            ..Checker::default()
+        }
+    }
+
     /// Looks at what the build of `name` recorded in `paths`, which belong to one unit.
     pub fn check(&mut self, name: &str, paths: &[PathBuf], tree: &SourceTree<'_>) -> Verdict {
         let own: Vec<PathBuf> = tree
@@ -64,6 +79,8 @@ impl Checker {
         // was started, which debug information names. Only the sources can tell there.
         let root_package = own.iter().any(|dir| dir.as_os_str().is_empty());
 
+        // Why the compiled files keep a path of the source, when they do.
+        let mut embeds_through = None;
         // The spellings in which the compiler records the sources of this unit.
         let mut recorded: Vec<Vec<u8>> = Vec::new();
         for file in paths.iter().flat_map(|path| super::dep_info_files(path)) {
@@ -105,10 +122,15 @@ impl Checker {
                 if absolute.extension().is_some_and(|ext| ext == "rs")
                     && self.names_build_path(&absolute, root_package)
                 {
-                    return Verdict::Pinned(format!(
+                    let reason = format!(
                         "embeds a path of the source worktree through {}",
                         relative.display()
-                    ));
+                    );
+                    // Below the root this is the path of an executable, which tests would run.
+                    if !root_package {
+                        return Verdict::Pinned(reason);
+                    }
+                    embeds_through.get_or_insert(reason);
                 }
             }
         }
@@ -119,7 +141,7 @@ impl Checker {
                 .map(|dir| dir.to_string_lossy().into_owned().into_bytes())
                 .collect();
             if let Some(artifact) = embedding_artifact(paths, &needles, &recorded) {
-                return Verdict::Pinned(format!(
+                embeds_through.get_or_insert(format!(
                     "embeds the directory of the package in {}, which would be the source worktree's",
                     artifact.file_name().unwrap_or_default().to_string_lossy()
                 ));
@@ -153,7 +175,10 @@ impl Checker {
                 }
             }
         }
-        Verdict::Portable { watched }
+        match embeds_through {
+            Some(reason) => Verdict::Embeds { reason, watched },
+            None => Verdict::Portable { watched },
+        }
     }
 
     /// Whether the source file takes a path of the build from Cargo at compile time and keeps
@@ -608,11 +633,11 @@ mod tests {
             }
         );
         let verdict = check_artifact("crates/pkg", b"meta {pkg}/fixtures end", test_only);
-        assert!(matches!(verdict, Verdict::Pinned(_)), "{verdict:?}");
+        assert!(matches!(verdict, Verdict::Embeds { .. }), "{verdict:?}");
 
         let kept = "pub const ROOT: &str = env!(\"CARGO_MANIFEST_DIR\");\n";
         let verdict = check_artifact("crates/pkg", b"const {pkg}\0", kept);
-        let Verdict::Pinned(reason) = verdict else {
+        let Verdict::Embeds { reason, .. } = verdict else {
             panic!("{verdict:?}");
         };
         assert!(reason.contains("libpkg-0123456789abcdef.rlib"), "{reason}");
@@ -624,7 +649,7 @@ mod tests {
         let test_only =
             "#[cfg(test)]\nmod tests { const ROOT: &str = env!(\"CARGO_MANIFEST_DIR\"); }\n";
         let verdict = check_artifact(".", b"debug info {root} end", test_only);
-        assert!(matches!(verdict, Verdict::Pinned(_)), "{verdict:?}");
+        assert!(matches!(verdict, Verdict::Embeds { .. }), "{verdict:?}");
         let clean = "pub fn f() {}\n";
         let verdict = check_artifact(".", b"debug info {root} end", clean);
         assert_eq!(

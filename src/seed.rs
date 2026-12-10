@@ -18,9 +18,11 @@ use crate::sweep::lock::{self, Held};
 use crate::worktree::{self, Worktree};
 
 mod portable;
+mod relocate;
 mod times;
 
 use portable::{Checker, SourceTree, Verdict};
+use relocate::Relocation;
 use times::sync_times;
 
 /// What a seed run did or would do.
@@ -35,6 +37,11 @@ pub struct Summary {
     pub local_packages: BTreeSet<String>,
     /// Packages of the worktree left out although the workspace is reused, with the reason.
     pub pinned: BTreeMap<String, String>,
+    /// Packages of the worktree that were reused although their builds name the source.
+    pub embedded: BTreeSet<String>,
+    /// Packages of the worktree with builds that were left out only because they name the
+    /// source, which reusing embedded paths would clone.
+    pub embeddable: BTreeSet<String>,
     /// Units the source has, cloned or not.
     pub source_units: usize,
     /// Units left out because files they wrote refer to the directory of the source.
@@ -73,6 +80,8 @@ impl Summary {
         self.touched_files = 0;
         self.local_packages.clear();
         self.pinned.clear();
+        self.embedded.clear();
+        self.embeddable.clear();
     }
 }
 
@@ -84,10 +93,27 @@ struct Action {
     /// Position of the unit the path belongs to.
     unit: usize,
     name: String,
+    /// The path belongs to a unit of a package of the worktree.
+    local: bool,
+}
+
+/// What a seed run may do.
+#[derive(Debug, Clone, Copy)]
+pub struct Options {
+    pub dry_run: bool,
+    /// Reuse the builds of the packages of the worktree.
+    pub workspace: bool,
+    /// Also reuse the builds of those packages that keep a path of the source worktree.
+    pub reuse_embedded_paths: bool,
 }
 
 /// Seeds the worktree that contains `dir` from the worktree at `source`.
-pub fn run(ctx: &Context, source: &Path, dry_run: bool, workspace: bool) -> Result<Outcome, Error> {
+pub fn run(ctx: &Context, source: &Path, options: Options) -> Result<Outcome, Error> {
+    let Options {
+        dry_run,
+        workspace,
+        reuse_embedded_paths,
+    } = options;
     let dir = ctx.dir.as_path();
     let worktrees: Vec<Worktree> = worktree::list(dir)?
         .into_iter()
@@ -148,7 +174,7 @@ pub fn run(ctx: &Context, source: &Path, dry_run: bool, workspace: bool) -> Resu
         );
         reuse_workspace = false;
     }
-    let mut checker = Checker::default();
+    let mut checker = Checker::new(reuse_embedded_paths);
     let mut plan = plan(
         &source_dirs,
         &destination_dirs,
@@ -184,7 +210,18 @@ pub fn run(ctx: &Context, source: &Path, dry_run: bool, workspace: bool) -> Resu
     }
     summary.workspace = reuse_workspace;
     if !dry_run {
-        execute(&plan.actions, &destination_dirs.build, &mut summary);
+        let relocation = reuse_embedded_paths.then(|| {
+            relocation(
+                (&source.path, &source_dirs.build),
+                (&destination.path, &destination_dirs.build),
+            )
+        });
+        execute(
+            &plan.actions,
+            &destination_dirs.build,
+            relocation.as_ref(),
+            &mut summary,
+        );
     }
     summary.elapsed = started.elapsed();
 
@@ -196,6 +233,17 @@ pub fn run(ctx: &Context, source: &Path, dry_run: bool, workspace: bool) -> Resu
     };
     crate::ui::print(&text)?;
     Ok(Outcome::Clean)
+}
+
+/// How paths of the source worktree and its build directory read in the destination.
+fn relocation(source: (&Path, &Path), destination: (&Path, &Path)) -> Relocation {
+    let pairs = |from: &Path, to: &Path| {
+        let to = normalize(to).to_string_lossy().into_owned().into_bytes();
+        spellings(from)
+            .into_iter()
+            .map(move |from| (from.to_string_lossy().into_owned().into_bytes(), to.clone()))
+    };
+    Relocation::new(pairs(source.0, destination.0).chain(pairs(source.1, destination.1)))
 }
 
 /// A path as given and, when it differs, as the file system resolves it.
@@ -372,6 +420,15 @@ fn plan(
                         summary.pinned.entry(key.name).or_insert(reason);
                         continue;
                     }
+                    Verdict::Embeds { reason, .. } if !checker.reuse_embedded_paths => {
+                        summary.embeddable.insert(key.name.clone());
+                        summary.pinned.entry(key.name).or_insert(reason);
+                        continue;
+                    }
+                    Verdict::Embeds { watched, .. } => {
+                        summary.embedded.insert(key.name.clone());
+                        plan.watched.extend(watched);
+                    }
                     Verdict::Portable { watched } => plan.watched.extend(watched),
                 }
             }
@@ -381,10 +438,10 @@ fn plan(
             &mut plan,
             summary,
             (source, destination),
-            key.name,
-            paths,
+            (key.name, paths),
             unit_needles,
             local,
+            checker.reuse_embedded_paths,
         );
     }
     // Fingerprints go last so a unit only looks complete once its outputs exist.
@@ -418,10 +475,10 @@ fn add_unit(
     plan: &mut Plan,
     summary: &mut Summary,
     (source, destination): (&BuildDirs, &BuildDirs),
-    name: String,
-    paths: Vec<PathBuf>,
+    (name, paths): (String, Vec<PathBuf>),
     needles: &[Vec<u8>],
     local: bool,
+    reuse_embedded_paths: bool,
 ) {
     let targets = counterparts(source, destination, &paths);
     if targets.iter().any(|target| target.exists()) {
@@ -429,8 +486,17 @@ fn add_unit(
         return;
     }
     if refers_to_source(&paths, needles) {
-        summary.path_dependent += 1;
-        return;
+        // Generated sources and build script output of the worktree's own packages can be
+        // rewritten, other files that name the source cannot.
+        let rewritable = local && !out_dirs_mention(&paths, needles, true);
+        if !(rewritable && reuse_embedded_paths) {
+            summary.path_dependent += 1;
+            if rewritable {
+                summary.embeddable.insert(name);
+            }
+            return;
+        }
+        summary.embedded.insert(name.clone());
     }
     let unit = summary.units;
     summary.units += 1;
@@ -445,6 +511,7 @@ fn add_unit(
                 destination,
                 unit,
                 name: name.clone(),
+                local,
             }),
     );
 }
@@ -531,16 +598,22 @@ const ARTIFACT_EXTENSIONS: [&str; 9] =
 /// shortcut: units whose search exceeds the file or byte budget count as referring to the
 /// source, upgrade when a real project needs bigger budgets.
 fn refers_to_source(paths: &[PathBuf], needles: &[Vec<u8>]) -> bool {
+    out_dirs_mention(paths, needles, false)
+        || paths
+            .iter()
+            .any(|path| bakes_path_into_build(path, needles))
+}
+
+/// Whether a file in an `out` directory of the unit names one of the `needles`, leaving out
+/// generated Rust sources when `skip_rust` is set.
+fn out_dirs_mention(paths: &[PathBuf], needles: &[Vec<u8>], skip_rust: bool) -> bool {
     let mut files = 0;
     let mut bytes = 0;
     paths
         .iter()
         .map(|path| path.join("out"))
         .filter(|out| out.is_dir())
-        .any(|out| mentions_path(&out, needles, &mut files, &mut bytes))
-        || paths
-            .iter()
-            .any(|path| bakes_path_into_build(path, needles))
+        .any(|out| mentions_path(&out, needles, skip_rust, &mut files, &mut bytes))
 }
 
 /// Whether the recorded output of a build script sets an environment variable of the compiled
@@ -576,7 +649,13 @@ fn bakes_path_into_build(unit: &Path, needles: &[Vec<u8>]) -> bool {
         })
 }
 
-fn mentions_path(dir: &Path, needles: &[Vec<u8>], files: &mut usize, bytes: &mut u64) -> bool {
+fn mentions_path(
+    dir: &Path,
+    needles: &[Vec<u8>],
+    skip_rust: bool,
+    files: &mut usize,
+    bytes: &mut u64,
+) -> bool {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return false;
     };
@@ -586,16 +665,16 @@ fn mentions_path(dir: &Path, needles: &[Vec<u8>], files: &mut usize, bytes: &mut
             continue;
         };
         if kind.is_dir() {
-            if mentions_path(&path, needles, files, bytes) {
+            if mentions_path(&path, needles, skip_rust, files, bytes) {
                 return true;
             }
             continue;
         }
-        let artifact = path
+        let skipped = path
             .extension()
             .and_then(|ext| ext.to_str())
-            .is_some_and(|ext| ARTIFACT_EXTENSIONS.contains(&ext));
-        if !kind.is_file() || artifact {
+            .is_some_and(|ext| ARTIFACT_EXTENSIONS.contains(&ext) || (skip_rust && ext == "rs"));
+        if !kind.is_file() || skipped {
             continue;
         }
         *files += 1;
@@ -663,8 +742,14 @@ fn make_writable(_path: &Path) {}
 
 /// Clones every planned path to a temporary name and renames it into place, so an interrupted
 /// run never leaves a truncated file under a name Cargo trusts. A unit that fails is skipped
-/// and reported, the others still go through.
-fn execute(actions: &[Action], destination: &Path, summary: &mut Summary) {
+/// and reported, the others still go through. With a `relocation`, the text files of the
+/// worktree's own units are rewritten before they get their final names.
+fn execute(
+    actions: &[Action],
+    destination: &Path,
+    relocation: Option<&Relocation>,
+    summary: &mut Summary,
+) {
     remove_partials(destination, 0);
     let mut failed: BTreeSet<usize> = BTreeSet::new();
     for action in actions {
@@ -672,7 +757,8 @@ fn execute(actions: &[Action], destination: &Path, summary: &mut Summary) {
             continue;
         }
         let partial = partial_path(&action.destination);
-        if let Err(err) = clone_into_place(action, &partial, &mut summary.stats) {
+        let relocation = relocation.filter(|_| action.local);
+        if let Err(err) = clone_into_place(action, &partial, relocation, &mut summary.stats) {
             remove_any(&partial);
             failed.insert(action.unit);
             summary.failed.push((action.name.clone(), err.to_string()));
@@ -703,6 +789,7 @@ fn remove_partials(dir: &Path, depth: usize) {
 fn clone_into_place(
     action: &Action,
     partial: &Path,
+    relocation: Option<&Relocation>,
     stats: &mut clone::Stats,
 ) -> std::io::Result<()> {
     if let Some(parent) = action.destination.parent() {
@@ -714,6 +801,9 @@ fn clone_into_place(
         return Err(exists());
     }
     clone::clone_path(&action.source, partial, stats)?;
+    if let Some(relocation) = relocation {
+        relocation.apply(partial, &action.destination)?;
+    }
     if action.destination.exists() {
         return Err(exists());
     }
@@ -816,7 +906,7 @@ mod tests {
             &mut summary,
         )
         .unwrap();
-        execute(&actions, &destination, &mut summary);
+        execute(&actions, &destination, None, &mut summary);
 
         assert_eq!(summary.units, 2);
         assert_eq!(summary.local_packages.len(), 1);
@@ -882,7 +972,7 @@ mod tests {
             &mut summary,
         )
         .unwrap();
-        execute(&actions, &destination, &mut summary);
+        execute(&actions, &destination, None, &mut summary);
 
         assert_eq!(summary.units, 1);
         assert_eq!(summary.path_dependent, 1);
@@ -925,7 +1015,7 @@ mod tests {
         assert!(last.destination.to_string_lossy().contains(".fingerprint"));
         assert_eq!(actions.len(), 3);
 
-        execute(&actions, &destination, &mut summary);
+        execute(&actions, &destination, None, &mut summary);
         let leftovers: Vec<_> = walk(&destination)
             .into_iter()
             .filter(|path| path.to_string_lossy().ends_with(".descale-partial"))
@@ -966,7 +1056,7 @@ mod tests {
             &mut summary,
         )
         .unwrap();
-        execute(&actions, &destination, &mut summary);
+        execute(&actions, &destination, None, &mut summary);
 
         assert_eq!(summary.units, 1);
         assert_eq!(summary.present, 1);
@@ -1080,7 +1170,7 @@ mod tests {
             &mut summary,
         )
         .unwrap();
-        execute(&actions, &destination, &mut summary);
+        execute(&actions, &destination, None, &mut summary);
 
         assert_eq!(summary.units, 1);
         assert!(summary.local_packages.contains("helper"));
@@ -1280,7 +1370,7 @@ mod tests {
             100,
         );
 
-        execute(&[], &destination, &mut Summary::default());
+        execute(&[], &destination, None, &mut Summary::default());
 
         assert!(
             !destination
@@ -1323,7 +1413,7 @@ mod tests {
             &mut summary,
         )
         .unwrap();
-        execute(&actions, &destination, &mut summary);
+        execute(&actions, &destination, None, &mut summary);
 
         assert_eq!(summary.units, 2);
         assert_eq!(summary.local_units, 1);

@@ -128,6 +128,11 @@ pub enum WorktreeCommand {
         /// which keeps the modification times of your source files untouched.
         #[arg(long)]
         no_workspace: bool,
+        /// Also reuse the packages of the worktree that keep its path in what was compiled,
+        /// for example in build information. Until Cargo rebuilds them they name the source
+        /// worktree, and code that opens files through that path reads them there.
+        #[arg(long, conflicts_with = "no_workspace")]
+        reuse_embedded_paths: bool,
     },
 }
 
