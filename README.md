@@ -41,6 +41,8 @@ Install it from crates.io with Rust 1.85 or newer.
 cargo install descale
 ```
 
+Prebuilt binaries are on the [releases page](https://github.com/Niox1337/descale/releases), and `cargo binstall descale` downloads the right one for you.
+
 descale runs on macOS and Linux. Copy-on-write needs APFS, btrfs or XFS with reflinks. Any other file system, such as ext4, falls back to a plain copy that still saves the compile time.
 
 ## Quick start
