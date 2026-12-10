@@ -1,6 +1,6 @@
 [package]
 name = "descale"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2024"
 rust-version = "1.85"
 description = "Share Rust target directory builds across git worktrees and AI coding agents with copy-on-write (APFS clonefile, btrfs and XFS reflink), sweep stale build data and find dependency bloat."
