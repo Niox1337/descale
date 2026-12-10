@@ -15,7 +15,7 @@ mod versions;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::io::{self, BufRead as _, IsTerminal as _, Write as _};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, SystemTime};
 
@@ -788,7 +788,7 @@ fn ownership(
         .values()
         .flat_map(BTreeMap::values)
         .flat_map(|(_, facts)| facts.sources.iter())
-        .filter(|source| source.is_absolute() && !is_external(source))
+        .filter(|source| source.is_absolute() && !layout::is_external_source(source))
         .cloned();
     let mut manifests = HashMap::new();
     for source in hints.into_iter().chain(unit_sources) {
@@ -809,16 +809,6 @@ fn ownership(
     } else {
         Err("no build in it could be traced back to a worktree".to_owned())
     }
-}
-
-/// Whether a source path belongs to a registry, a git checkout or the Rust toolchain.
-fn is_external(source: &Path) -> bool {
-    source.components().any(|component| match component {
-        Component::Normal(part) => {
-            matches!(part.to_str(), Some("registry" | "checkouts" | "rustlib"))
-        }
-        _ => false,
-    })
 }
 
 fn profile_dir(root: &Path, profile: &str) -> PathBuf {

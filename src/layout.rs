@@ -443,14 +443,20 @@ fn read_dep_info(path: &Path) -> io::Result<Vec<PathBuf>> {
         .collect())
 }
 
-/// Whether `source` lies in a registry, a git checkout or the Rust toolchain.
+/// Whether `source` lies in a registry, a git checkout or the Rust toolchain, judged by the
+/// directories Cargo and rustup create: `registry/src/<index>-<hash>`, `git/checkouts` and
+/// `lib/rustlib`.
 pub fn is_external_source(source: &Path) -> bool {
-    source.components().any(|component| {
-        matches!(
-            component.as_os_str().to_str(),
-            Some("registry" | "checkouts" | "rustlib")
-        )
-    })
+    let parts: Vec<&str> = source
+        .components()
+        .map(|part| part.as_os_str().to_str().unwrap_or_default())
+        .collect();
+    parts
+        .windows(2)
+        .any(|pair| matches!(pair, ["git", "checkouts"] | ["lib", "rustlib"]))
+        || parts
+            .windows(3)
+            .any(|part| matches!(part, ["registry", "src", index] if unit_hash(index).is_some()))
 }
 
 /// Distinct (profile, name) pairs of the units in `usage`.
@@ -469,7 +475,9 @@ mod tests {
     use std::fs;
     use std::path::Path;
 
-    use super::{Layout, NameParts, dep_info_sources, scan, split_hash, unit_names};
+    use super::{
+        Layout, NameParts, dep_info_sources, is_external_source, scan, split_hash, unit_names,
+    };
     use crate::disk::Walker;
 
     const HASH_A: &str = "06a19cdac396b6d9";
@@ -691,7 +699,8 @@ mod tests {
     fn lists_every_local_source_and_skips_registry_crates() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
-        let registry = root.join(".cargo/registry/src/index/itoa-1.0.0/src/lib.rs");
+        let registry =
+            root.join(".cargo/registry/src/index-0123456789abcdef/itoa-1.0.0/src/lib.rs");
         let first = root.join("work/src/lib.rs");
         let second = root.join("work/build.rs");
         let info = root.join("local.d");
@@ -711,6 +720,25 @@ mod tests {
         let only_registry = root.join("registry.d");
         fs::write(&only_registry, format!("out: {}\n", registry.display())).unwrap();
         assert!(dep_info_sources(&only_registry).unwrap().is_empty());
+    }
+
+    #[test]
+    fn treats_only_the_directories_of_cargo_and_rustup_as_external() {
+        for external in [
+            "/c/registry/src/index.crates.io-1949cf8c6b5b557f/itoa-1.0.0/src/lib.rs",
+            "/c/git/checkouts/itoa-0123456789abcdef/abcdef0/src/lib.rs",
+            "/r/toolchains/stable/lib/rustlib/src/rust/library/core/src/lib.rs",
+        ] {
+            assert!(is_external_source(Path::new(external)), "{external}");
+        }
+        for local in [
+            "/work/app/crates/registry/src/lib.rs",
+            "/work/registry/src/net/client.rs",
+            "/home/u/checkouts/app/src/lib.rs",
+            "/work/rustlib/src/lib.rs",
+        ] {
+            assert!(!is_external_source(Path::new(local)), "{local}");
+        }
     }
 
     #[cfg(unix)]

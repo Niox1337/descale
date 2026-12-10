@@ -12,7 +12,7 @@ fn descale(dir: &Path, args: &[&str]) -> String {
 /// Writes a package `dep` of `version` below a directory laid out like the registry cache,
 /// so the dep-info files of its builds name the version the way registry crates do.
 fn registry_like_dependency(root: &Path, version: &str) {
-    let dir = root.join(format!("registry/src/local/dep-{version}"));
+    let dir = root.join(format!("registry/src/local-0123456789abcdef/dep-{version}"));
     fs::create_dir_all(dir.join("src")).unwrap();
     fs::write(
         dir.join("Cargo.toml"),
@@ -26,7 +26,7 @@ fn use_dependency(worktree: &Path, version: &str) {
     let manifest = "[package]\nname = \"sample\"\nversion = \"0.1.0\"\nedition = \"2021\"\n";
     fs::write(
         worktree.join("Cargo.toml"),
-        format!("{manifest}\n[dependencies]\ndep = {{ path = \"../registry/src/local/dep-{version}\" }}\n"),
+        format!("{manifest}\n[dependencies]\ndep = {{ path = \"../registry/src/local-0123456789abcdef/dep-{version}\" }}\n"),
     )
     .unwrap();
     fs::write(
@@ -153,7 +153,7 @@ fn keeps_optional_dependencies_and_recently_used_builds_and_checks_beside_a_docs
     let manifest = "[package]\nname = \"sample\"\nversion = \"0.1.0\"\nedition = \"2021\"\n";
     fs::write(
         repo.join("Cargo.toml"),
-        format!("{manifest}\n[dependencies]\ndep = {{ path = \"../registry/src/local/dep-0.1.0\", optional = true }}\n"),
+        format!("{manifest}\n[dependencies]\ndep = {{ path = \"../registry/src/local-0123456789abcdef/dep-0.1.0\", optional = true }}\n"),
     )
     .unwrap();
     target_dir(&repo, "main");
@@ -342,7 +342,7 @@ fn keeps_the_builds_of_a_nested_workspace_that_shares_the_build_directory() {
     fs::write(
         tool.join("Cargo.toml"),
         "[package]\nname = \"gen\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[workspace]\n\n\
-         [dependencies]\ndep = { path = \"../../../registry/src/local/dep-0.1.0\" }\n",
+         [dependencies]\ndep = { path = \"../../../registry/src/local-0123456789abcdef/dep-0.1.0\" }\n",
     )
     .unwrap();
     fs::write(

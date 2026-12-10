@@ -1103,7 +1103,7 @@ mod tests {
         let destination = temp.path().join("destination");
         let registry = temp
             .path()
-            .join(".cargo/registry/src/index/serde-1.0.0/build.rs");
+            .join(".cargo/registry/src/index-0123456789abcdef/serde-1.0.0/build.rs");
         write(
             &source,
             &format!("debug/build/serde-{HASH}/build_script_build-{HASH}"),
@@ -1145,7 +1145,7 @@ mod tests {
         let destination = temp.path().join("destination");
         let registry = temp
             .path()
-            .join(".cargo/registry/src/index/serde_core-1.0.0/src/lib.rs");
+            .join(".cargo/registry/src/index-0123456789abcdef/serde_core-1.0.0/src/lib.rs");
         let generated = source.join(format!(
             "debug/build/serde_core-{OTHER_HASH}/out/private.rs"
         ));
