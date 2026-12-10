@@ -69,7 +69,10 @@ pub fn find(worktrees: &[Worktree], configured: &[PathBuf], walker: &mut Walker)
             {
                 continue;
             }
-            let Some((source, certainty)) = verdict(&layout::source_hints(&path), &known) else {
+            let Ok(hints) = layout::source_hints(&path) else {
+                continue;
+            };
+            let Some((source, certainty)) = verdict(&hints, &known) else {
                 continue;
             };
             orphans.push(Orphan {
@@ -274,6 +277,49 @@ mod tests {
         assert_eq!(verdict(&different_roots, &known), None);
 
         assert_eq!(verdict(&[], &known), None);
+    }
+
+    #[test]
+    fn keeps_a_directory_unless_every_source_in_it_was_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = lenient_canonical(dir.path());
+        fs::create_dir_all(base.join("repo")).unwrap();
+        fs::create_dir_all(base.join("live/src")).unwrap();
+        fs::write(base.join("live/src/lib.rs"), "").unwrap();
+        let shared = base.join("targets/shared");
+        build_dir(&shared, &base.join("old/src/lib.rs"));
+        // Far more sources than fit in 64 KiB, all of them gone.
+        let gone: Vec<String> = (0..3000)
+            .map(|index| {
+                base.join(format!("old/src/m{index}.rs"))
+                    .display()
+                    .to_string()
+            })
+            .collect();
+        let gone = gone.join(" ");
+        let live = base.join("live/src/lib.rs").display().to_string();
+        let found = || {
+            find(
+                &[worktree(&base.join("repo"), false)],
+                &[base.join("targets/main")],
+                &mut Walker::new(),
+            )
+            .len()
+        };
+        let artifact = shared.join("debug/libapp.d");
+
+        fs::write(&artifact, format!("out: {gone}\n")).unwrap();
+        assert_eq!(found(), 1);
+
+        fs::write(&artifact, format!("out: {gone} {live}\n")).unwrap();
+        assert_eq!(found(), 0, "a source at the end of a long line");
+
+        fs::write(&artifact, format!("out: {gone}\n")).unwrap();
+        fs::write(shared.join("debug/libz.d"), format!("out: {live}\n")).unwrap();
+        assert_eq!(found(), 0, "a source in a later file");
+
+        fs::write(shared.join("debug/libz.d"), [0xff, 0xfe]).unwrap();
+        assert_eq!(found(), 0, "a file that cannot be read");
     }
 
     #[test]

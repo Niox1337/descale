@@ -775,9 +775,15 @@ fn ownership(
             .package_roots
             .iter()
             .any(|root| dir.path.starts_with(root));
-    let hints = std::iter::once(&dir.path)
-        .chain(&dir.targets)
-        .flat_map(|path| layout::source_hints(path));
+    let mut hints = Vec::new();
+    for path in std::iter::once(&dir.path).chain(&dir.targets) {
+        hints.extend(layout::source_hints(path).map_err(|err| {
+            format!(
+                "a dep-info file in {} cannot be read: {err}",
+                path.display()
+            )
+        })?);
+    }
     let unit_sources = profiles
         .values()
         .flat_map(BTreeMap::values)
@@ -785,7 +791,7 @@ fn ownership(
         .filter(|source| source.is_absolute() && !is_external(source))
         .cloned();
     let mut manifests = HashMap::new();
-    for source in hints.chain(unit_sources) {
+    for source in hints.into_iter().chain(unit_sources) {
         let source = lenient_canonical(&source);
         if source.starts_with(&dir.path) {
             continue;

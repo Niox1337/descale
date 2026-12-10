@@ -6,7 +6,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::io::{BufRead, BufReader, Read};
+use std::io::{self, BufRead, BufReader};
 use std::path::{Path, PathBuf};
 
 use crate::disk::{Child, Walker};
@@ -17,15 +17,6 @@ const HASH_LEN: usize = 16;
 /// Greatest number of directory levels between the scanned root and a profile directory,
 /// as in `<root>/<target-dir>/<triple>/<profile>`.
 const MAX_PROFILE_DEPTH: usize = 3;
-
-/// Bytes read from the first line of a dep-info file.
-const DEP_INFO_LINE_LIMIT: u64 = 64 * 1024;
-
-/// Upper bound on dep-info files parsed while looking for source files.
-const HINT_FILE_LIMIT: usize = 500;
-
-/// Upper bound on distinct source files returned by `source_hints`.
-const HINT_PATH_LIMIT: usize = 512;
 
 /// Marker entries that identify a profile directory such as `target/debug`.
 const PROFILE_MARKERS: [&str; 5] = [
@@ -282,42 +273,28 @@ pub fn looks_like_build_dir(dir: &Path) -> bool {
 
 /// Reads the source files listed in the dep-info files that sit next to the final artifacts
 /// of each profile. Build directories that hold only intermediate artifacts
-/// have no such files and yield nothing.
-pub fn source_hints(root: &Path) -> Vec<PathBuf> {
-    let mut profiles = Vec::new();
-    collect_profile_roots(root, 0, &mut profiles);
+/// have no such files and yield nothing. Every file is read in full, and one that cannot be
+/// read is an error, because a partial list can miss a project that uses the directory.
+pub fn source_hints(root: &Path) -> io::Result<Vec<PathBuf>> {
     let mut hints = BTreeSet::new();
-    let mut parsed = 0;
     let inside = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
-    for profile in profiles {
-        let Ok(entries) = fs::read_dir(&profile) else {
-            continue;
-        };
-        let mut files: Vec<PathBuf> = entries
-            .filter_map(Result::ok)
-            .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
-            .map(|entry| entry.path())
-            .filter(|path| path.extension().is_some_and(|ext| ext == "d"))
-            .collect();
-        files.sort();
-        for file in files {
-            if parsed >= HINT_FILE_LIMIT {
-                return hints.into_iter().collect();
+    for profile in profile_roots(root) {
+        for entry in fs::read_dir(&profile)? {
+            let entry = entry?;
+            let file = entry.path();
+            if !entry.file_type()?.is_file() || file.extension().is_none_or(|ext| ext != "d") {
+                continue;
             }
-            parsed += 1;
             // Files that a build script generated into the build directory itself say nothing
             // about where the sources are, and exist as long as the directory does.
             hints.extend(
-                dep_info_sources(&file)
+                dep_info_sources(&file)?
                     .into_iter()
                     .filter(|source| !source.starts_with(root) && !source.starts_with(&inside)),
             );
-            if hints.len() >= HINT_PATH_LIMIT {
-                return hints.into_iter().take(HINT_PATH_LIMIT).collect();
-            }
         }
     }
-    hints.into_iter().collect()
+    Ok(hints.into_iter().collect())
 }
 
 fn collect_profile_roots(dir: &Path, depth: usize, found: &mut Vec<PathBuf>) {
@@ -417,11 +394,11 @@ pub fn unit_hash(file_name: &str) -> Option<&str> {
 
 /// Returns the source files listed on the first line of a dep-info file, without those that
 /// belong to a registry, a git checkout or the Rust toolchain.
-fn dep_info_sources(path: &Path) -> Vec<PathBuf> {
-    dep_info_paths(path)
+fn dep_info_sources(path: &Path) -> io::Result<Vec<PathBuf>> {
+    Ok(read_dep_info(path)?
         .into_iter()
-        .filter(|source| !is_external_source(source))
-        .collect()
+        .filter(|source| source.is_absolute() && !is_external_source(source))
+        .collect())
 }
 
 /// Returns every absolute source path listed on the first line of a dep-info file.
@@ -433,20 +410,17 @@ pub fn dep_info_paths(path: &Path) -> Vec<PathBuf> {
 }
 
 /// Returns every path listed on the first line of a dep-info file. Cargo compiles workspace
-/// members from the workspace root, so their sources are relative to it.
+/// members from the workspace root, so their sources are relative to it. A file that cannot
+/// be read lists nothing.
 pub fn dep_info_entries(path: &Path) -> Vec<PathBuf> {
+    read_dep_info(path).unwrap_or_default()
+}
+
+fn read_dep_info(path: &Path) -> io::Result<Vec<PathBuf>> {
     let mut line = String::new();
-    let Ok(file) = fs::File::open(path) else {
-        return Vec::new();
-    };
-    if BufReader::new(file.take(DEP_INFO_LINE_LIMIT))
-        .read_line(&mut line)
-        .is_err()
-    {
-        return Vec::new();
-    }
+    BufReader::new(fs::File::open(path)?).read_line(&mut line)?;
     let Some((_, sources)) = line.split_once(": ") else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
     let mut paths = Vec::new();
     let mut current = String::new();
@@ -462,11 +436,11 @@ pub fn dep_info_entries(path: &Path) -> Vec<PathBuf> {
         }
     }
     paths.push(current);
-    paths
+    Ok(paths
         .into_iter()
         .filter(|path| !path.is_empty())
         .map(PathBuf::from)
-        .collect()
+        .collect())
 }
 
 /// Whether `source` lies in a registry, a git checkout or the Rust toolchain.
@@ -732,11 +706,11 @@ mod tests {
             ),
         )
         .unwrap();
-        assert_eq!(dep_info_sources(&info), [first, second]);
+        assert_eq!(dep_info_sources(&info).unwrap(), [first, second]);
 
         let only_registry = root.join("registry.d");
         fs::write(&only_registry, format!("out: {}\n", registry.display())).unwrap();
-        assert!(dep_info_sources(&only_registry).is_empty());
+        assert!(dep_info_sources(&only_registry).unwrap().is_empty());
     }
 
     #[cfg(unix)]
@@ -750,7 +724,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            dep_info_sources(&info),
+            dep_info_sources(&info).unwrap(),
             [
                 Path::new("/work/my app/src/lib.rs").to_path_buf(),
                 Path::new("/work/my app/src/a.rs").to_path_buf()
