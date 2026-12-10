@@ -1,0 +1,43 @@
+name: Bug report
+description: Something in descale does not work as expected
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What did you run, what did you expect and what did you get instead
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: The commands you ran, ideally on a small repository
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: descale version
+      description: Output of `descale --version`
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: Operating system and file system
+      description: For example macOS 15 on APFS, or Linux on btrfs, XFS or ext4
+    validations:
+      required: true
+  - type: input
+    id: toolchain
+    attributes:
+      label: Cargo and Rust version
+      description: Output of `cargo --version`
+  - type: textarea
+    id: output
+    attributes:
+      label: Output
+      description: Command output, or the `--json` output for wrong sizes. Remove anything private.
+      render: text
