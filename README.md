@@ -235,20 +235,6 @@ Run `descale cache sweep`. It removes stale incremental data, dependency builds 
 
 Copy-on-write needs APFS (macOS), btrfs or XFS with reflinks. On other file systems such as ext4 or NTFS, descale falls back to a plain copy, which still saves the compile time but not the disk space, and it tells you which happened.
 
-## Roadmap
-
-- [x] Command line interface
-- [x] `descale report`: disk usage and duplication across worktrees
-- [x] `descale worktree seed` with copy-on-write on APFS, btrfs and XFS
-- [x] `descale cache sweep` across worktrees
-- [x] `descale cache why`
-- [x] JSON output and CI exit codes
-- [x] `descale deps`
-- [x] `descale trim` proposals
-- [x] `descale trim --fix` with verification and rollback (experimental)
-- [ ] Windows testing, block sharing detection on ReFS
-- [ ] A cheaper clone detection on macOS through `getattrlistbulk`
-
 ## License
 
 Licensed under either of
